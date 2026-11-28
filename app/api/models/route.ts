@@ -16,12 +16,12 @@ import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { providerDisplayNames, rememberProviderModels, withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { inferRemovedWorktree } from "@/lib/worktree";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
 
 export const dynamic = "force-dynamic";
 
 async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
-  let modelList: { id: string; name: string; provider: string; providerName: string }[] = [];
   let defaultModel: { provider: string; modelId: string } | null = null;
   const thinkingLevels: Record<string, string[]> = {};
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
@@ -40,7 +40,6 @@ async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
   const modelError = services.modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
   await rememberProviderModels(services.modelRuntime);
-  const providerNames = providerDisplayNames(services.modelRuntime);
   // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
   // way the CLI does instead of comparing pattern strings literally (#307).
   const scope = await resolveVisibleModels(
@@ -48,15 +47,7 @@ async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
     scopeAll ? undefined : settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
-  modelList = orderSelectorModels(scope).map((m) => ({
-    id: m.id,
-    name: m.name,
-    provider: m.provider,
-    // The selector groups by provider id, but labels the group with its display
-    // name; models.json providers get theirs from `name` too.
-    providerName: providerNames.get(m.provider) ?? m.provider,
-    input: m.input,
-  }));
+  const modelList = listModels(scope, services.modelRuntime);
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;
     nameMap.set(key, m.name);
@@ -110,8 +101,44 @@ const EMPTY_MODELS: ModelsData = {
   isScoped: false,
 };
 
+async function loadGlobalModels(): Promise<ModelsData> {
+  const { scope, modelRuntime, model, defaultThinkingLevel, savedDefaultModel, savedDefaultThinkingLevel } =
+    await loadGlobalModelDefaults();
+  const modelList = listModels(scope, modelRuntime);
+  return withModelRuntimeError({
+    modelList,
+    models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
+    defaultModel: model ? { provider: model.provider, modelId: model.id } : null,
+    defaultThinkingLevel,
+    savedDefaultModel,
+    savedDefaultThinkingLevel,
+    thinkingLevels: Object.fromEntries(scope.visible.map((m) => [`${m.provider}:${m.id}`, getSupportedThinkingLevels(m)])),
+    thinkingLevelMaps: Object.fromEntries(scope.visible.flatMap((m) => m.thinkingLevelMap
+      ? [[`${m.provider}:${m.id}`, m.thinkingLevelMap]] : [])),
+    thinkingLevelPins: scope.thinkingLevelPins,
+    ...(scope.warnings.length ? { modelScopeWarnings: scope.warnings } : {}),
+    isScoped: scope.scopedModels.length > 0,
+  }, modelRuntime.getError());
+}
+
+function listModels(scope: Awaited<ReturnType<typeof resolveVisibleModels>>, modelRuntime: Parameters<typeof providerDisplayNames>[0]) {
+  const providerNames = providerDisplayNames(modelRuntime);
+  return orderSelectorModels(scope).map(({ id, name, provider, input }) => ({
+    id, name, provider, input, providerName: providerNames.get(provider) ?? provider,
+  }));
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
+  if (url.searchParams.get("scope") === "global") {
+    // Settings explicitly re-reads on open/retry, including changes on disk and
+    // load failures that have since been fixed. Cwd caches are unchanged.
+    try {
+      return Response.json(await retryLockedSettings(loadGlobalModels));
+    } catch {
+      return Response.json(withSafeModelLoadFailure({ ...EMPTY_MODELS, savedDefaultModel: null }));
+    }
+  }
   const requestedCwd = resolve(url.searchParams.get("cwd") || process.cwd());
   const scopeAll = url.searchParams.get("scope") === "all";
   // A subagent run isolated in a worktree has that worktree removed when the run

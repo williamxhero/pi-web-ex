@@ -23,14 +23,24 @@ import { llamaCppExtension } from "./pi-sdk-internals";
  * and a network `refresh()` change the runtime they run on, for seconds.
  */
 export async function createModelRuntimeWithExtensions(): Promise<ModelRuntime> {
-  const agentDir = getAgentDir();
-  const services = await createAgentSessionServices({
-    cwd: agentDir,
-    agentDir,
-    resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
-  });
+  const services = await createInstallationModelServices(getAgentDir());
   await rememberProviderModels(services.modelRuntime);
   return services.modelRuntime;
+}
+
+/** The installation's live model runtime and settings, without project settings or resources. */
+export function createGlobalModelServices() {
+  const agentDir = getAgentDir();
+  return createInstallationModelServices(agentDir, SettingsManager.create(agentDir, agentDir, { projectTrusted: false }));
+}
+
+function createInstallationModelServices(agentDir: string, settingsManager?: SettingsManager) {
+  return createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    settingsManager,
+    resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
+  });
 }
 
 /**

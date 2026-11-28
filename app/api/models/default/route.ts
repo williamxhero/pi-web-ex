@@ -1,4 +1,5 @@
 import { stat } from "fs/promises";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { resolve } from "path";
 import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -15,6 +16,8 @@ import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { isThinkingLevel } from "@/lib/thinking-levels";
 import { errorMessage } from "@/lib/errors";
+import { loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
+import { serializeByKey } from "@/lib/key-serializer";
 
 export const dynamic = "force-dynamic";
 
@@ -54,9 +57,16 @@ export async function PUT(req: Request) {
   } catch {
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  const edit = parseEdit(body);
+  const edit = body && typeof body === "object" ? parseEdit(body) : null;
   if (!edit) {
     return Response.json({ error: "Expected provider and modelId, or a valid thinkingLevel" }, { status: 400 });
+  }
+
+  if (new URL(req.url).searchParams.get("scope") === "global") {
+    if (edit.model && edit.thinkingLevel) {
+      return Response.json({ error: "Save one global default at a time" }, { status: 400 });
+    }
+    return saveGlobalDefault(edit);
   }
 
   const cwd = resolve(typeof body.cwd === "string" && body.cwd ? body.cwd : process.cwd());
@@ -107,13 +117,45 @@ export async function PUT(req: Request) {
     }
 
     await writeDefaultPreferences(settingsManager, edit);
-    invalidateModelsCache();
-    return Response.json({
-      ok: true,
-      ...(edit.model ? { defaultModel: edit.model } : {}),
-      ...(edit.thinkingLevel ? { defaultThinkingLevel: edit.thinkingLevel } : {}),
-    });
+    return saved(edit);
   } catch (error) {
     return Response.json({ error: errorMessage(error) }, { status: 500 });
   }
+}
+
+const GLOBAL_DEFAULTS_QUEUE = Symbol.for("pi-web:global-model-defaults");
+
+function saveGlobalDefault(edit: DefaultPreferencesEdit) {
+  return serializeByKey(GLOBAL_DEFAULTS_QUEUE, getAgentDir(), async () => {
+    try {
+      return await retryLockedSettings(async () => {
+        const { scope, model, settingsManager, modelRuntime } = await loadGlobalModelDefaults();
+        if (modelRuntime.getError()) {
+          return Response.json({ error: "Could not load the global model configuration" }, { status: 500 });
+        }
+        if (edit.model) {
+          const { provider, modelId } = edit.model;
+          if (!scope.visible.some((candidate) => candidate.provider === provider && candidate.id === modelId)) {
+            return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
+          }
+        }
+        if (edit.thinkingLevel && (!model || !getSupportedThinkingLevels(model).includes(edit.thinkingLevel))) {
+          return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
+        }
+        await writeDefaultPreferences(settingsManager, edit);
+        return saved(edit);
+      });
+    } catch (error) {
+      return Response.json({ error: errorMessage(error) }, { status: 500 });
+    }
+  });
+}
+
+function saved(edit: DefaultPreferencesEdit) {
+  invalidateModelsCache();
+  return Response.json({
+    ok: true,
+    ...(edit.model ? { defaultModel: edit.model } : {}),
+    ...(edit.thinkingLevel ? { defaultThinkingLevel: edit.thinkingLevel } : {}),
+  });
 }

@@ -2003,6 +2003,31 @@
   line-height: 1.5;
 }
 
+.settings-global-default-field {
+  display: grid;
+  gap: 5px;
+  width: min(100%, 360px);
+  margin-bottom: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.settings-global-default-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.settings-global-default-field select:disabled {
+  color: var(--text-dim);
+}
+
 /* A note on the options above it, not an introduction to them. */
 .settings-chat-options + .settings-general-description {
   margin: 6px 0 0;

@@ -1,4 +1,5 @@
-import type { Provider } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   createMcpExtension,
   getPackageDir,
@@ -9,6 +10,7 @@ import {
   type McpServerConfig,
   type McpServerEntry,
   type McpTransportFactory,
+  type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { readFileSync, realpathSync } from "node:fs";
 import { findPackageJSON } from "node:module";
@@ -310,6 +312,19 @@ function resolvedSdkPackageDir(cwd: string): string {
   const manifestPath = findPackageJSON(SDK_PACKAGE, pathToFileURL(join(cwd, "package.json")).href);
   if (!manifestPath) throw new Error(`cannot resolve ${SDK_PACKAGE} from ${cwd}`);
   return realpathSync(join(manifestPath, ".."));
+}
+
+type StartupResolver = (options: {
+  scopedModels: [];
+  isContinuing: false;
+  modelRuntime: ModelRuntime;
+}) => Promise<{ model?: Model<Api>; thinkingLevel: ThinkingLevel }>;
+
+/** SDK startup fallback without constructing a session or copying its provider order. */
+export async function resolveSdkStartupFallback(modelRuntime: ModelRuntime) {
+  const path = join(resolvedSdkPackageDir(process.cwd()), "dist/core/model-resolver.js");
+  const { findInitialModel } = await importFile(path) as { findInitialModel: StartupResolver };
+  return findInitialModel({ scopedModels: [], isContinuing: false, modelRuntime });
 }
 
 // The CLI's /llama command needs its TUI. Load just its provider for the web.

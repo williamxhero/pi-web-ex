@@ -21,7 +21,23 @@ the application in a clean checkout and runs the same browser tests with
 `E2E_SERVER_MODE=start` against `next start`. Do not build in a checkout used
 for development.
 
-Coverage:
+### Focused proof: global new-session defaults (SPEC #10)
+
+Run from a checkout with its own installed dependencies and no active dev server:
+
+```sh
+node --test app/api/models/global-defaults.test.mjs
+node e2e/global-session-defaults.mjs
+```
+
+The standalone proof uses headless Chromium, a fresh agent directory, a temporary
+project with overrides and a loopback-only model provider. It exercises the actual
+browser, endpoints, settings files and new sessions; neither a build nor real
+credentials are needed. It retains the printed evidence directory (Next/cleanup
+logs, proof log, scratch settings and screenshot). Pass a new directory path as
+an optional argument to choose where to retain the evidence.
+
+### Full suite coverage
 
 - A 5,000-message session opens with exactly the last 50 entries, bounded
   detail/context responses, and no browser errors.
