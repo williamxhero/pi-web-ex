@@ -76,8 +76,8 @@ export function withDeferredProviderModels(runtime: ModelRuntime, deferred?: rea
       if (property === "getAvailable") {
         return async (...args: Parameters<ModelRuntime["getAvailable"]>) => {
           const [providerId] = args;
-          const extra = (deferred ?? deferredProviderModels(target)).filter((model) => !providerId || model.provider === providerId);
-          return [...await target.getAvailable(...args), ...extra];
+          const extra = deferred ?? deferredProviderModels(target);
+          return [...await target.getAvailable(...args), ...(providerId ? extra.filter((model) => model.provider === providerId) : extra)];
         };
       }
       const value = Reflect.get(target, property, receiver);
@@ -87,8 +87,10 @@ export function withDeferredProviderModels(runtime: ModelRuntime, deferred?: rea
 }
 
 /** A remembered model whose provider this runtime has not registered yet. */
-export function findDeferredModel(runtime: ModelRuntime, provider: string, modelId: string): RuntimeModel | undefined {
-  return deferredProviderModels(runtime).find((model) => model.provider === provider && model.id === modelId);
+export function findDeferredModel(
+  runtime: ModelRuntime, provider: string, modelId: string, deferred = deferredProviderModels(runtime),
+): RuntimeModel | undefined {
+  return deferred.find((model) => model.provider === provider && model.id === modelId);
 }
 
 /**
@@ -114,6 +116,6 @@ export async function findDeferredStartupModel(
     return undefined;
   }
   const ref = selected.model;
-  const model = ref && deferred.find(({ provider, id }) => provider === ref.provider && id === ref.id);
+  const model = ref && findDeferredModel(runtime, ref.provider, ref.id, deferred);
   return model ? { model, ...(selected.thinkingLevel ? { thinkingLevelPin: selected.thinkingLevel } : {}) } : undefined;
 }

@@ -142,6 +142,12 @@ export function orderSelectorModels(scope: ModelScopeResult): Model<Api>[] {
   return [...scope.visible].sort((a, b) => a.provider.localeCompare(b.provider));
 }
 
+export function listSelectorModels(scope: ModelScopeResult, providerNames: ReadonlyMap<string, string>) {
+  return orderSelectorModels(scope).map(({ id, name, provider, input }) => ({
+    id, name, provider, input, providerName: providerNames.get(provider) ?? provider,
+  }));
+}
+
 /**
  * Select the model and thinking level used to create a new AgentSession.
  *

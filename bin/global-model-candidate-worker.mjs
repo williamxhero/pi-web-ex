@@ -11,7 +11,7 @@ if (process.platform === "win32") {
   const cp = process.getBuiltinModule("node:child_process");
   for (const launch of [spawn, spawnSync]) {
     cp[launch.name] = (file, args, options) => {
-      if (!Array.isArray(args)) { options = args; args = []; }
+      if (!Array.isArray(args)) { options = args ?? options; args = []; }
       return launch(file, args, { ...options, windowsHide: true });
     };
   }
@@ -23,7 +23,7 @@ async function loadCandidates(availabilityProvider) {
   const jiti = createJiti(import.meta.url);
   const [{ createAgentSessionServices, getAgentDir, SettingsManager },
     { clampThinkingLevel, getSupportedThinkingLevels },
-    { orderSelectorModels, resolveVisibleModels, selectInitialModelScope },
+    { listSelectorModels, resolveVisibleModels, selectInitialModelScope },
     { createLlamaCppExtension, resolveSdkStartupFallback }] = await Promise.all([
     import("@earendil-works/pi-coding-agent"),
     import("@earendil-works/pi-ai"),
@@ -77,9 +77,7 @@ async function loadCandidates(availabilityProvider) {
     ?? savedDefaultThinkingLevel
     ?? sdkFallback?.thinkingLevel;
   const providerNames = new Map(modelRuntime.getProviders().map(({ id, name }) => [id, name.trim() || id]));
-  const modelList = orderSelectorModels(scope).map(({ id, name, provider, input }) => ({
-    id, name, provider, input, providerName: providerNames.get(provider) ?? provider,
-  }));
+  const modelList = listSelectorModels(scope, providerNames);
   // Project/runtime objects, auth, error strings and registration definitions
   // never leave the process. Only send selector fields and an effective-model
   // validation list (the fallback model needn't appear in the menu).

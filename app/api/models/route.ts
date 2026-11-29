@@ -9,7 +9,7 @@ import {
   withSafeModelLoadFailure,
   type ModelsData,
 } from "@/lib/models-cache";
-import { orderSelectorModels, resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
+import { listSelectorModels, resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
@@ -50,7 +50,7 @@ async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
     scopeAll ? undefined : settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
-  const modelList = listModels(scope, providerDisplayNames(services.modelRuntime));
+  const modelList = listSelectorModels(scope, providerDisplayNames(services.modelRuntime));
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;
     nameMap.set(key, m.name);
@@ -107,12 +107,6 @@ const EMPTY_MODELS: ModelsData = {
 async function loadGlobalModels(): Promise<ModelsData> {
   const { candidates } = await loadGlobalModelDefaults();
   return candidates;
-}
-
-function listModels(scope: Awaited<ReturnType<typeof resolveVisibleModels>>, providerNames: ReadonlyMap<string, string>) {
-  return orderSelectorModels(scope).map(({ id, name, provider, input }) => ({
-    id, name, provider, input, providerName: providerNames.get(provider) ?? provider,
-  }));
 }
 
 export async function GET(req: Request) {

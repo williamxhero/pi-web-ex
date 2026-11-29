@@ -80,7 +80,7 @@ type InstallationModelRuntime = Awaited<ReturnType<typeof createInstallationMode
 
 interface SharedModelRuntime {
   agentDir: string;
-  resources: InstallationExtensions;
+  fingerprint: string;
   build: Promise<InstallationModelRuntime>;
   /** This entry's refresh queue, so a refresh stuck in an extension holds no later entry. */
   queueKey: string;
@@ -92,8 +92,8 @@ declare global {
   var __piWebSharedModelRuntime: SharedModelRuntime | undefined;
 }
 
-// The TTL and the existing plugin/reload invalidation also cover changes to
-// files imported by an extension (not just to the entrypoint itself).
+// The TTL bounds the Web runtime lifetime; rebuilding it does not invalidate
+// the SDK’s process-local factory cache.
 const SHARED_MODEL_RUNTIME_TTL_MS = 60 * 60_000;
 const REFRESH_QUEUE_KEY: symbol = Symbol.for("pi-web:shared-model-runtime-refresh");
 
@@ -114,13 +114,13 @@ const REFRESH_QUEUE_KEY: symbol = Symbol.for("pi-web:shared-model-runtime-refres
 export async function getModelRuntimeWithExtensions(): Promise<ModelRuntime> {
   const agentDir = getAgentDir();
   const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
-  return (await refreshSharedModelRuntime(agentDir, settingsManager)).modelRuntime;
+  return refreshSharedModelRuntime(agentDir, settingsManager);
 }
 
 async function resolveInstallationExtensions(agentDir: string, settingsManager: SettingsManager) {
   // Discover the enabled entrypoints with Pi's own installation-only rules, without
-  // importing or running them. Removal/disable and direct file changes invalidate
-  // the build immediately; the existing TTL and explicit reload cover dependencies.
+  // importing or running them. The fingerprint detects changes to enabled
+  // entrypoints, not to modules they import.
   const manager = new DefaultPackageManager({ cwd: agentDir, agentDir, settingsManager, builtinExtensions: ["llama.cpp"] });
   const { extensions } = await manager.resolve(async () => "skip");
   const paths = extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
@@ -129,10 +129,8 @@ async function resolveInstallationExtensions(agentDir: string, settingsManager: 
     const origin = extensionOrigin(path);
     return origin ? [origin] : [];
   });
-  return { enabled, fingerprint: JSON.stringify([paths, enabled]) };
+  return JSON.stringify([paths, enabled]);
 }
-
-type InstallationExtensions = Awaited<ReturnType<typeof resolveInstallationExtensions>>;
 
 async function refreshSharedModelRuntime(agentDir: string, settingsManager: SettingsManager, checkExtensions = false) {
   const activeEntry = () => {
@@ -141,10 +139,10 @@ async function refreshSharedModelRuntime(agentDir: string, settingsManager: Sett
   };
   let entry = activeEntry();
   if (!entry || checkExtensions) {
-    const resources = await resolveInstallationExtensions(agentDir, settingsManager);
+    const fingerprint = await resolveInstallationExtensions(agentDir, settingsManager);
     entry = activeEntry();
-    if (!entry || entry.resources.fingerprint !== resources.fingerprint) {
-      entry = buildSharedModelRuntime(agentDir, resources, settingsManager);
+    if (!entry || entry.fingerprint !== fingerprint) {
+      entry = buildSharedModelRuntime(agentDir, fingerprint, settingsManager);
       globalThis.__piWebSharedModelRuntime = entry;
     }
   }
@@ -159,14 +157,14 @@ async function refreshSharedModelRuntime(agentDir: string, settingsManager: Sett
   return serializeByKey(REFRESH_QUEUE_KEY, entry.queueKey, async () => {
     await build.runtime.refresh({ allowNetwork: false });
     await rememberProviderModels(build.runtime);
-    return { build, modelRuntime: build.runtime, enabled: entry.resources.enabled };
+    return build.runtime;
   });
 }
 
-function buildSharedModelRuntime(agentDir: string, resources: InstallationExtensions, settingsManager: SettingsManager): SharedModelRuntime {
+function buildSharedModelRuntime(agentDir: string, fingerprint: string, settingsManager: SettingsManager): SharedModelRuntime {
   const entry: SharedModelRuntime = {
     agentDir,
-    resources,
+    fingerprint,
     build: createInstallationModelRuntime(agentDir, settingsManager),
     // A refresh runs extension providers' refreshModels(), which the SDK awaits
     // with no timeout: one stuck there blocks only this entry's queue, and the

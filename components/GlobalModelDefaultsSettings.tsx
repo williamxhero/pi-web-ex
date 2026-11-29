@@ -108,7 +108,7 @@ export function GlobalModelDefaultsSettings({ visible, onSaved }: { visible: boo
     (providerNameCounts.get(providerName) ?? 0) > 1 ? `${providerName} (${provider})` : providerName;
   const savedModel = data?.savedDefaultModel;
   const savedModelKey = savedModel ? optionKey(savedModel.provider, savedModel.modelId) : "";
-  const savedModelAvailable = data?.modelList.some((m) => optionKey(m.provider, m.id) === savedModelKey);
+  const savedModelAvailable = savedModel && data.modelList.some((m) => m.provider === savedModel.provider && m.id === savedModel.modelId);
   const defaultModel = data?.defaultModel;
   const effectiveModel = data?.modelList.find((m) => m.provider === defaultModel?.provider && m.id === defaultModel.modelId);
   const defaultKey = defaultModel ? `${defaultModel.provider}:${defaultModel.modelId}` : "";
