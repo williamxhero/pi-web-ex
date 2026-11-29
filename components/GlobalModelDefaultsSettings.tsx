@@ -100,6 +100,12 @@ export function GlobalModelDefaultsSettings({ visible, onSaved }: { visible: boo
     if (group) group.push(model);
     else groups.set(model.provider, [model]);
   }
+  const providerNameCounts = new Map<string, number>();
+  for (const [first] of groups.values()) {
+    providerNameCounts.set(first.providerName, (providerNameCounts.get(first.providerName) ?? 0) + 1);
+  }
+  const providerLabel = ({ provider, providerName }: ModelOption) =>
+    (providerNameCounts.get(providerName) ?? 0) > 1 ? `${providerName} (${provider})` : providerName;
   const savedModel = data?.savedDefaultModel;
   const savedModelKey = savedModel ? optionKey(savedModel.provider, savedModel.modelId) : "";
   const savedModelAvailable = data?.modelList.some((m) => optionKey(m.provider, m.id) === savedModelKey);
@@ -134,7 +140,7 @@ export function GlobalModelDefaultsSettings({ visible, onSaved }: { visible: boo
             <option disabled value={savedModelKey}>{t("settings.globalDefaultUnavailable", { value: `${savedModel.provider}/${savedModel.modelId}` })}</option>
           )}
           {Array.from(groups, ([provider, models]) => (
-            <optgroup key={provider} label={models[0].providerName}>
+            <optgroup key={provider} label={providerLabel(models[0])}>
               {models.map((m) => <option key={m.id} value={optionKey(provider, m.id)}>{m.name}</option>)}
             </optgroup>
           ))}
@@ -144,7 +150,7 @@ export function GlobalModelDefaultsSettings({ visible, onSaved }: { visible: boo
         {state !== "load-error" && data && (groups.size === 0
           ? t("settings.globalDefaultNoModels")
           : effectiveModel && optionKey(effectiveModel.provider, effectiveModel.id) !== savedModelKey
-            ? t("settings.globalDefaultFallback", { model: `${effectiveModel.name} · ${effectiveModel.providerName}` })
+            ? t("settings.globalDefaultFallback", { model: `${effectiveModel.name} · ${providerLabel(effectiveModel)}` })
             : null)}
       </p>
       <label className="settings-global-default-field">

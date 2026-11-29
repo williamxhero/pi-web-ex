@@ -15,6 +15,8 @@ import { closeOwnedBrowser, stopOwnedTree, withAcceptanceCleanup } from './owned
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const work = process.argv[2] ? resolve(process.argv[2]) : await mkdtemp(join(tmpdir(), 'pi-web-spec10-'));
+const replay = process.argv[3];
+assert.ok(!replay || ['duplicate-provider-label', 'late-get'].includes(replay), 'Unknown proof case');
 if (process.argv[2]) await mkdir(work); // Don't overwrite an earlier run's evidence.
 const agent = join(work, 'agent'), project = join(work, 'overridden'), neutral = join(work, 'neutral');
 const projectPi = join(project, '.pi'), home = join(work, 'home');
@@ -175,6 +177,71 @@ await withAcceptanceCleanup(async () => {
     return { id: detail.sessionId, request: created.request().postDataJSON() };
   };
   const draftUrl = (cwd) => `${base}/?cwd=${encodeURIComponent(cwd)}`;
+  async function duplicateProviderLabel() {
+    const tab = await context.newPage();
+    await writeJson(models, { providers: { ...providers, beta: { ...providers.beta, name: providers.alpha.name } } });
+    try {
+      await tab.goto(draftUrl(neutral));
+      const group = await openSettings(tab);
+      const options = await modelSelect(group).locator('optgroup option').evaluateAll((nodes) => nodes.map((node) => ({
+        value: node.value, label: `${node.parentElement.label} / ${node.label}`,
+      })));
+      assert.deepEqual(options.map((option) => option.value), [modelValue('alpha', 'deep'), modelValue('beta', 'plain')]);
+      assert.equal(new Set(options.map((option) => option.label)).size, 2, `identical labels cannot distinguish the two values: ${JSON.stringify(options)}`);
+      await tab.screenshot({ path: join(work, 'duplicate-provider-label.png') });
+      mark('PASS duplicate provider and model names remain distinguishable');
+    } finally {
+      await tab.close();
+      await writeJson(models, { providers });
+    }
+  }
+  async function lateGet() {
+    const tab = await context.newPage();
+    const oldSnapshot = Promise.withResolvers();
+    const deliver = Promise.withResolvers();
+    const delivered = Promise.withResolvers();
+    const endpoint = `${base}/api/models?scope=global`;
+    let held = false;
+    const delayRead = async (route) => {
+      if (held) return route.continue();
+      held = true;
+      try {
+        const response = await route.fetch();
+        oldSnapshot.resolve(await response.json());
+        await deliver.promise;
+        // The request can be aborted by the real component on close.
+        await route.fulfill({ response }).catch(() => {});
+        delivered.resolve();
+      } catch (error) { oldSnapshot.reject(error); delivered.reject(error); }
+    };
+    await tab.goto(draftUrl(neutral));
+    try {
+      const group = await openSettings(tab);
+      await closeSettings(tab);
+      await tab.route(endpoint, delayRead);
+      const visibleGroup = tab.getByRole('region', { name: 'Global new-session defaults' });
+      await tab.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(visibleGroup).toHaveAttribute('aria-busy', 'true');
+      assert.equal((await oldSnapshot.promise).savedDefaultModel, null);
+      await closeSettings(tab);
+      await tab.getByRole('button', { name: 'Settings', exact: true }).click();
+      await save(tab, modelSelect(group), modelValue('beta', 'plain'));
+      assert.equal((await disk()).defaultProvider, 'beta');
+      deliver.resolve();
+      await delivered.promise;
+      // Flush rendering after delivery, without starting a read that would hide a stale overwrite.
+      await tab.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await expect(modelSelect(group)).toHaveValue(modelValue('beta', 'plain'));
+      mark('PASS late old GET cannot replace the persisted PUT in the real form');
+    } finally {
+      deliver.resolve();
+      await tab.close();
+      await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
+    }
+  }
+  if (!replay || replay === 'duplicate-provider-label') await duplicateProviderLabel();
+  if (!replay || replay === 'late-get') await lateGet();
+  if (replay) return;
   await page.goto(draftUrl(project));
   const existing = await start(page, ['alpha', 'deep', 'low'], 'create project chat before saving');
   const activeBefore = await api(`/api/sessions/${existing.id}/state`);

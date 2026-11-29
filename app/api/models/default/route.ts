@@ -11,6 +11,7 @@ import {
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { resolveVisibleModels } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
+import { trackGlobalProviderRegistrations } from "@/lib/global-provider-registrations";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
@@ -66,7 +67,7 @@ export async function PUT(req: Request) {
     if (edit.model && edit.thinkingLevel) {
       return Response.json({ error: "Save one global default at a time" }, { status: 400 });
     }
-    return saveGlobalDefault(edit);
+    return saveDefault(() => saveGlobalDefault(edit));
   }
 
   const cwd = resolve(typeof body.cwd === "string" && body.cwd ? body.cwd : process.cwd());
@@ -84,15 +85,17 @@ export async function PUT(req: Request) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
 
-  try {
+  return saveDefault(async () => {
     const agentDir = getAgentDir();
     const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
+    const registrations = trackGlobalProviderRegistrations();
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
-      resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
+      resourceLoaderOptions: { extensionFactories: [llamaCppExtension], extensionsOverride: registrations.capture },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
+    registrations.remember(services);
     const { settingsManager } = services;
 
     const shadowed = shadowingProjectKeys(settingsManager, edit);
@@ -118,37 +121,39 @@ export async function PUT(req: Request) {
 
     await writeDefaultPreferences(settingsManager, edit);
     return saved(edit);
-  } catch (error) {
-    return Response.json({ error: errorMessage(error) }, { status: 500 });
-  }
+  });
 }
 
 const GLOBAL_DEFAULTS_QUEUE = Symbol.for("pi-web:global-model-defaults");
 
-function saveGlobalDefault(edit: DefaultPreferencesEdit) {
+function saveDefault(operation: () => Promise<Response>) {
+  // Both entry points write the same SDK settings. Order the entire operation,
+  // not just flush(): validation must see the preceding star/model save.
   return serializeByKey(GLOBAL_DEFAULTS_QUEUE, getAgentDir(), async () => {
     try {
-      return await retryLockedSettings(async () => {
-        const { scope, model, settingsManager, modelRuntime } = await loadGlobalModelDefaults();
-        if (modelRuntime.getError()) {
-          return Response.json({ error: "Could not load the global model configuration" }, { status: 500 });
-        }
-        if (edit.model) {
-          const { provider, modelId } = edit.model;
-          if (!scope.visible.some((candidate) => candidate.provider === provider && candidate.id === modelId)) {
-            return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
-          }
-        }
-        if (edit.thinkingLevel && (!model || !getSupportedThinkingLevels(model).includes(edit.thinkingLevel))) {
-          return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
-        }
-        await writeDefaultPreferences(settingsManager, edit);
-        return saved(edit);
-      });
+      return await retryLockedSettings(operation);
     } catch (error) {
       return Response.json({ error: errorMessage(error) }, { status: 500 });
     }
   });
+}
+
+async function saveGlobalDefault(edit: DefaultPreferencesEdit) {
+  const { scope, model, settingsManager, modelRuntime } = await loadGlobalModelDefaults();
+  if (modelRuntime.getError()) {
+    return Response.json({ error: "Could not load the global model configuration" }, { status: 500 });
+  }
+  if (edit.model) {
+    const { provider, modelId } = edit.model;
+    if (!scope.visible.some((candidate) => candidate.provider === provider && candidate.id === modelId)) {
+      return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
+    }
+  }
+  if (edit.thinkingLevel && (!model || !getSupportedThinkingLevels(model).includes(edit.thinkingLevel))) {
+    return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
+  }
+  await writeDefaultPreferences(settingsManager, edit);
+  return saved(edit);
 }
 
 function saved(edit: DefaultPreferencesEdit) {

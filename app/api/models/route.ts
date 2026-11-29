@@ -14,6 +14,7 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { providerDisplayNames, rememberProviderModels, withDeferredProviderModels } from "@/lib/deferred-provider-models";
+import { trackGlobalProviderRegistrations } from "@/lib/global-provider-registrations";
 import { inferRemovedWorktree } from "@/lib/worktree";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
@@ -31,12 +32,14 @@ async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
   // runs a repository's .pi/extensions factories, so honor project trust here
   // too (see lib/project-trust.ts, #236).
   const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
+  const registrations = trackGlobalProviderRegistrations();
   const services = await createAgentSessionServices({
     cwd,
     agentDir,
-    resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
+    resourceLoaderOptions: { extensionFactories: [llamaCppExtension], extensionsOverride: registrations.capture },
     ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
   });
+  registrations.remember(services);
   const modelError = services.modelRuntime.getError();
   const settings: SettingsManager = services.settingsManager;
   await rememberProviderModels(services.modelRuntime);
@@ -47,7 +50,7 @@ async function loadModels(cwd: string, scopeAll = false): Promise<ModelsData> {
     scopeAll ? undefined : settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
-  const modelList = listModels(scope, services.modelRuntime);
+  const modelList = listModels(scope, providerDisplayNames(services.modelRuntime));
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;
     nameMap.set(key, m.name);
@@ -102,9 +105,9 @@ const EMPTY_MODELS: ModelsData = {
 };
 
 async function loadGlobalModels(): Promise<ModelsData> {
-  const { scope, modelRuntime, model, defaultThinkingLevel, savedDefaultModel, savedDefaultThinkingLevel } =
+  const { scope, modelRuntime, providerNames, model, defaultThinkingLevel, savedDefaultModel, savedDefaultThinkingLevel } =
     await loadGlobalModelDefaults();
-  const modelList = listModels(scope, modelRuntime);
+  const modelList = listModels(scope, providerNames);
   return withModelRuntimeError({
     modelList,
     models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
@@ -121,8 +124,7 @@ async function loadGlobalModels(): Promise<ModelsData> {
   }, modelRuntime.getError());
 }
 
-function listModels(scope: Awaited<ReturnType<typeof resolveVisibleModels>>, modelRuntime: Parameters<typeof providerDisplayNames>[0]) {
-  const providerNames = providerDisplayNames(modelRuntime);
+function listModels(scope: Awaited<ReturnType<typeof resolveVisibleModels>>, providerNames: ReadonlyMap<string, string>) {
   return orderSelectorModels(scope).map(({ id, name, provider, input }) => ({
     id, name, provider, input, providerName: providerNames.get(provider) ?? provider,
   }));

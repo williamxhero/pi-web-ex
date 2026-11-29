@@ -327,6 +327,13 @@ export async function resolveSdkStartupFallback(modelRuntime: ModelRuntime) {
   return findInitialModel({ scopedModels: [], isContinuing: false, modelRuntime });
 }
 
+/** The SDK's single-cwd factory cache keys by path, not by file revision. */
+export async function clearSdkExtensionFactoryCache() {
+  const path = join(resolvedSdkPackageDir(process.cwd()), "dist/core/extensions/loader.js");
+  const { clearExtensionCache } = await importFile(path) as { clearExtensionCache: () => void };
+  clearExtensionCache();
+}
+
 // The CLI's /llama command needs its TUI. Load just its provider for the web.
 export const llamaCppExtension: InlineExtension = {
   name: "llama.cpp",

@@ -70,14 +70,14 @@ export function providerDisplayNames(runtime: ModelRuntime): Map<string, string>
 }
 
 /** The runtime as a model listing should see it: its own available models plus deferred ones. */
-export function withDeferredProviderModels(runtime: ModelRuntime): ModelRuntime {
+export function withDeferredProviderModels(runtime: ModelRuntime, deferred?: readonly RuntimeModel[]): ModelRuntime {
   return new Proxy(runtime, {
     get(target, property, receiver) {
       if (property === "getAvailable") {
         return async (...args: Parameters<ModelRuntime["getAvailable"]>) => {
           const [providerId] = args;
-          const deferred = deferredProviderModels(target).filter((model) => !providerId || model.provider === providerId);
-          return [...await target.getAvailable(...args), ...deferred];
+          const extra = (deferred ?? deferredProviderModels(target)).filter((model) => !providerId || model.provider === providerId);
+          return [...await target.getAvailable(...args), ...extra];
         };
       }
       const value = Reflect.get(target, property, receiver);
@@ -103,15 +103,17 @@ export async function findDeferredStartupModel(
   runtime: ModelRuntime,
   enabledModels: string[] | undefined,
   options: Omit<InitialModelScopeOptions, "thinkingLevel">,
+  deferred = deferredProviderModels(runtime),
 ): Promise<{ model: RuntimeModel; thinkingLevelPin?: ThinkingLevel } | undefined> {
-  if (deferredProviderModels(runtime).length === 0) return undefined;
+  if (deferred.length === 0) return undefined;
   let selected: ReturnType<typeof selectInitialModelScope>;
   try {
-    selected = selectInitialModelScope(await resolveVisibleModels(withDeferredProviderModels(runtime), enabledModels), options);
+    selected = selectInitialModelScope(await resolveVisibleModels(withDeferredProviderModels(runtime, deferred), enabledModels), options);
   } catch {
     // A requested model out of scope.
     return undefined;
   }
-  const model = selected.model && findDeferredModel(runtime, selected.model.provider, selected.model.id);
+  const ref = selected.model;
+  const model = ref && deferred.find(({ provider, id }) => provider === ref.provider && id === ref.id);
   return model ? { model, ...(selected.thinkingLevel ? { thinkingLevelPin: selected.thinkingLevel } : {}) } : undefined;
 }

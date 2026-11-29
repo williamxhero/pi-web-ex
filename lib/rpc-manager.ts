@@ -12,7 +12,8 @@ import { invalidateModelsCache } from "./models-cache";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
-import { findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
+import { deferredProviderModels, findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
+import { deferredGlobalDefaultModels, trackGlobalProviderRegistrations } from "./global-provider-registrations";
 import { isBlockingExtensionUiRequest } from "./extension-ui-queue";
 import {
   createProjectCommandBashExtension,
@@ -3835,6 +3836,7 @@ export async function startRpcSession(
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
     ];
+    const globalRegistrations = trackGlobalProviderRegistrations();
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -3877,12 +3879,14 @@ export async function startRpcSession(
                 isBuiltInSubagentsEnabled,
               ),
             ],
-            extensionsOverride: (base) => preferUserPowerShellExtension(
-              preferUserBashExtension(preferPiWebSubagentExtension(base)),
-            ),
+            extensionsOverride: (base) => {
+              const extensions = preferUserPowerShellExtension(preferUserBashExtension(preferPiWebSubagentExtension(base)));
+              return isSideChat ? extensions : globalRegistrations.capture(extensions);
+            },
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
+    globalRegistrations.remember(services);
     if (subagentResources?.codemode
       && !services.resourceLoader.getExtensions().extensions.some((extension) => extension.tools.has("codemode"))) {
       throw new Error("Code mode is unavailable: builtin:codemode was not registered");
@@ -3920,6 +3924,18 @@ export async function startRpcSession(
     const restoredModel = savedModel
       ? services.modelRuntime.getModel(savedModel.provider, savedModel.modelId)
       : undefined;
+    // Do not inherit a different project's last observation for an installation
+    // default. Keep the existing chat catalog for project defaults, explicit
+    // choices and resumed/derived sessions.
+    const projectSettings = services.settingsManager.getProjectSettings();
+    const globalDeferred = !sessionFile && !chatOnly && !initialModel && defaultModel
+      && projectSettings.defaultProvider === undefined && projectSettings.defaultModel === undefined
+      && !services.modelRuntime.getProvider(defaultModel.provider)
+      ? await deferredGlobalDefaultModels(services, defaultModel.provider).catch(() => [])
+      : undefined;
+    const deferredChoices = globalDeferred && defaultModel
+      ? [...deferredProviderModels(services.modelRuntime).filter((m) => m.provider !== defaultModel.provider), ...globalDeferred]
+      : undefined;
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultModel ? { defaultModel } : {}),
@@ -3940,7 +3956,7 @@ export async function startRpcSession(
     const deferredStartup = !hasExistingMessages && !chatOnly && (deferredInitialModel || (!effectiveInitialModel && !startsOnDefault))
       ? await findDeferredStartupModel(services.modelRuntime, enabledModels, deferredInitialModel
         ? { requestedModel: { provider: deferredInitialModel.provider, modelId: deferredInitialModel.id } }
-        : defaultModel ? { defaultModel } : {})
+        : defaultModel ? { defaultModel } : {}, deferredChoices)
       : undefined;
     const deferredModel = hasExistingMessages
       ? savedModel && !restoredModel

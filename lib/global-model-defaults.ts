@@ -1,5 +1,6 @@
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { setTimeout as wait } from "node:timers/promises";
+import { withDeferredProviderModels } from "./deferred-provider-models";
 import { errorCode } from "./errors";
 import { createGlobalModelServices } from "./model-runtime";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -19,12 +20,8 @@ export async function retryLockedSettings<T>(operation: () => Promise<T>): Promi
 }
 
 export async function loadGlobalModelDefaults() {
-  const { modelRuntime, settingsManager } = await createGlobalModelServices();
-  const loadError = settingsManager.drainErrors().find((entry) => entry.scope === "global");
-  if (loadError) throw loadError.error;
-  // The process-wide deferred catalog also learns project registrations. Only
-  // live, available models from this installation-only runtime are candidates.
-  const scope = await resolveVisibleModels(modelRuntime, settingsManager.getEnabledModels());
+  const { modelRuntime, settingsManager, deferred, providerNames } = await createGlobalModelServices();
+  const scope = await resolveVisibleModels(withDeferredProviderModels(modelRuntime, deferred), settingsManager.getEnabledModels());
   const provider = settingsManager.getDefaultProvider();
   const modelId = settingsManager.getDefaultModel();
   const savedDefaultModel = provider && modelId ? { provider, modelId } : null;
@@ -37,7 +34,7 @@ export async function loadGlobalModelDefaults() {
     ?? savedDefaultThinkingLevel
     ?? sdkFallback.thinkingLevel;
   return {
-    modelRuntime, settingsManager, scope, model, savedDefaultModel, savedDefaultThinkingLevel,
+    modelRuntime, settingsManager, providerNames, scope, model, savedDefaultModel, savedDefaultThinkingLevel,
     defaultThinkingLevel: model ? clampThinkingLevel(model, thinkingLevel) : null,
   };
 }
