@@ -321,29 +321,26 @@ type StartupResolver = (options: {
 }) => Promise<{ model?: Model<Api>; thinkingLevel: ThinkingLevel }>;
 
 /** SDK startup fallback without constructing a session or copying its provider order. */
-export async function resolveSdkStartupFallback(modelRuntime: ModelRuntime) {
-  const path = join(resolvedSdkPackageDir(process.cwd()), "dist/core/model-resolver.js");
+export async function resolveSdkStartupFallback(modelRuntime: ModelRuntime, packageDir: string) {
+  const path = join(packageDir, "dist/core/model-resolver.js");
   const { findInitialModel } = await importFile(path) as { findInitialModel: StartupResolver };
   return findInitialModel({ scopedModels: [], isContinuing: false, modelRuntime });
 }
 
-/** The SDK's single-cwd factory cache keys by path, not by file revision. */
-export async function clearSdkExtensionFactoryCache() {
-  const path = join(resolvedSdkPackageDir(process.cwd()), "dist/core/extensions/loader.js");
-  const { clearExtensionCache } = await importFile(path) as { clearExtensionCache: () => void };
-  clearExtensionCache();
+// The CLI's /llama command needs its TUI. Load just its provider for the web.
+export function createLlamaCppExtension(packageDir?: string): InlineExtension {
+  return {
+    name: "llama.cpp",
+    builtin: true,
+    async factory(pi) {
+      const path = join(packageDir ?? resolvedSdkPackageDir(process.cwd()), "dist/extensions/llama/provider.js");
+      const { createLlamaProvider } = await importFile(path) as { createLlamaProvider(): { provider: Provider } };
+      pi.registerProvider(createLlamaProvider().provider);
+    },
+  };
 }
 
-// The CLI's /llama command needs its TUI. Load just its provider for the web.
-export const llamaCppExtension: InlineExtension = {
-  name: "llama.cpp",
-  builtin: true,
-  async factory(pi) {
-    const path = join(resolvedSdkPackageDir(process.cwd()), "dist/extensions/llama/provider.js");
-    const { createLlamaProvider } = await importFile(path) as { createLlamaProvider(): { provider: Provider } };
-    pi.registerProvider(createLlamaProvider().provider);
-  },
-};
+export const llamaCppExtension = createLlamaCppExtension();
 
 async function importSdkModules(packageDir: string): Promise<LoadedModules | string> {
   const paths = Object.fromEntries(

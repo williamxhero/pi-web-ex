@@ -105,23 +105,8 @@ const EMPTY_MODELS: ModelsData = {
 };
 
 async function loadGlobalModels(): Promise<ModelsData> {
-  const { scope, modelRuntime, providerNames, model, defaultThinkingLevel, savedDefaultModel, savedDefaultThinkingLevel } =
-    await loadGlobalModelDefaults();
-  const modelList = listModels(scope, providerNames);
-  return withModelRuntimeError({
-    modelList,
-    models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
-    defaultModel: model ? { provider: model.provider, modelId: model.id } : null,
-    defaultThinkingLevel,
-    savedDefaultModel,
-    savedDefaultThinkingLevel,
-    thinkingLevels: Object.fromEntries(scope.visible.map((m) => [`${m.provider}:${m.id}`, getSupportedThinkingLevels(m)])),
-    thinkingLevelMaps: Object.fromEntries(scope.visible.flatMap((m) => m.thinkingLevelMap
-      ? [[`${m.provider}:${m.id}`, m.thinkingLevelMap]] : [])),
-    thinkingLevelPins: scope.thinkingLevelPins,
-    ...(scope.warnings.length ? { modelScopeWarnings: scope.warnings } : {}),
-    isScoped: scope.scopedModels.length > 0,
-  }, modelRuntime.getError());
+  const { candidates } = await loadGlobalModelDefaults();
+  return candidates;
 }
 
 function listModels(scope: Awaited<ReturnType<typeof resolveVisibleModels>>, providerNames: ReadonlyMap<string, string>) {

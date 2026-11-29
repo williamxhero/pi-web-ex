@@ -14,6 +14,7 @@ import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { deferredProviderModels, findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
 import { deferredGlobalDefaultModels, trackGlobalProviderRegistrations } from "./global-provider-registrations";
+import { resolveGlobalModelDefaults } from "./global-model-defaults";
 import { isBlockingExtensionUiRequest } from "./extension-ui-queue";
 import {
   createProjectCommandBashExtension,
@@ -3933,9 +3934,21 @@ export async function startRpcSession(
       && !services.modelRuntime.getProvider(defaultModel.provider)
       ? await deferredGlobalDefaultModels(services, defaultModel.provider).catch(() => [])
       : undefined;
-    const deferredChoices = globalDeferred && defaultModel
+    let deferredChoices = globalDeferred && defaultModel
       ? [...deferredProviderModels(services.modelRuntime).filter((m) => m.provider !== defaultModel.provider), ...globalDeferred]
       : undefined;
+    // A replay checks the entrypoint, not its imports. A fresh installation
+    // load can disprove that one saved target, but an empty/failed lookup
+    // cannot: the provider may only register at session_start.
+    if (!isSideChat && !subagentResources && !hasExistingMessages && defaultModel
+      && globalDeferred?.some((m) => m.id === defaultModel.modelId)) {
+      const { provider, modelId } = defaultModel;
+      const current = await resolveGlobalModelDefaults(provider).catch(() => undefined);
+      const ids = current?.availableModelIds;
+      if (ids?.length && !ids.includes(modelId)) {
+        deferredChoices = deferredChoices?.filter((m) => m.provider !== provider || m.id !== modelId);
+      }
+    }
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultModel ? { defaultModel } : {}),

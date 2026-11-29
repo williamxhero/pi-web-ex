@@ -6,10 +6,10 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { extensionOrigin, resolveDeferredGlobalModels, trackGlobalProviderRegistrations } from "./global-provider-registrations";
+import { extensionOrigin, trackGlobalProviderRegistrations } from "./global-provider-registrations";
 import { rememberProviderModels } from "./deferred-provider-models";
 import { serializeByKey } from "./key-serializer";
-import { clearSdkExtensionFactoryCache, llamaCppExtension } from "./pi-sdk-internals";
+import { llamaCppExtension } from "./pi-sdk-internals";
 
 /**
  * ModelRuntime that also includes providers registered by extensions (an
@@ -40,25 +40,25 @@ async function createInstallationModelRuntime(agentDir: string, settingsManager:
   });
   registrations.remember(services);
   await rememberProviderModels(services.modelRuntime);
-  return {
-    runtime: services.modelRuntime,
-    registrationFailed: services.diagnostics.some(({ type }) => type === "error"),
-  };
+  // The SDK keeps import/factory errors on the loader, separately from
+  // diagnostics emitted while applying pending model registrations.
+  const extensionErrors = services.resourceLoader.getExtensions().errors.length;
+  const registrationErrors = services.diagnostics.filter(({ type }) => type === "error").length;
+  if (extensionErrors || registrationErrors) {
+    // Extension-supplied error strings and paths can contain credentials or
+    // user data. Log the failure phase and count, not either raw value.
+    console.warn("[pi-web] installation model extension load failed", { extensionErrors, registrationErrors });
+  }
+  return { runtime: services.modelRuntime, extensionErrors, registrationErrors };
 }
 
-/** Settings General uses the same installation runtime as Models, with a fresh settings read. */
-export async function createGlobalModelServices() {
+/** Preserve the Web runtime refresh that General used before candidate isolation. */
+export async function refreshGlobalModelRuntime() {
   const agentDir = getAgentDir();
   const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
   const loadError = settingsManager.drainErrors().find((entry) => entry.scope === "global");
   if (loadError) throw loadError.error;
-  const { build, modelRuntime, enabled } = await refreshSharedModelRuntime(agentDir, settingsManager, true);
-  if (build.registrationFailed) throw new Error("Could not load global extension model registrations");
-  const { models: deferred, providers } = await resolveDeferredGlobalModels(agentDir, enabled, modelRuntime);
-  return {
-    modelRuntime, settingsManager, deferred,
-    providerNames: new Map([...modelRuntime.getProviders(), ...providers].map(({ id, name }) => [id, name.trim() || id])),
-  };
+  await refreshSharedModelRuntime(agentDir, settingsManager, true);
 }
 
 /**
@@ -99,7 +99,7 @@ const REFRESH_QUEUE_KEY: symbol = Symbol.for("pi-web:shared-model-runtime-refres
 
 /**
  * One extension-loaded runtime per agent dir, shared by the routes that only
- * read it: Settings General's defaults, the provider lists, Models switches,
+ * read it: the provider lists, Models switches, and General's legacy refresh,
  * logout/API-key provider lookups and MCP Test's provider token (#1226).
  *
  * Building one runs every extension, and the SDK keeps its extension factory
@@ -167,8 +167,7 @@ function buildSharedModelRuntime(agentDir: string, resources: InstallationExtens
   const entry: SharedModelRuntime = {
     agentDir,
     resources,
-    // A rebuild (rather than every read) must re-import changed entrypoints.
-    build: clearSdkExtensionFactoryCache().then(() => createInstallationModelRuntime(agentDir, settingsManager)),
+    build: createInstallationModelRuntime(agentDir, settingsManager),
     // A refresh runs extension providers' refreshModels(), which the SDK awaits
     // with no timeout: one stuck there blocks only this entry's queue, and the
     // entry after an invalidation starts its own.
@@ -176,10 +175,10 @@ function buildSharedModelRuntime(agentDir: string, resources: InstallationExtens
     expiresAt: Number.POSITIVE_INFINITY,
   };
   entry.build.then(
-    ({ registrationFailed }) => {
-      // Failed registrations must be retryable even if an extension reads a
-      // prerequisite other than its entry file (e.g. auth or an imported module).
-      entry.expiresAt = registrationFailed ? 0 : Date.now() + SHARED_MODEL_RUNTIME_TTL_MS;
+    ({ extensionErrors, registrationErrors }) => {
+      // A failed import/factory/registration can be repaired via a dependency
+      // or credentials without changing the entrypoint's fingerprint.
+      entry.expiresAt = extensionErrors || registrationErrors ? 0 : Date.now() + SHARED_MODEL_RUNTIME_TTL_MS;
     },
     () => {
       // A failed build is not kept: the next caller tries again.

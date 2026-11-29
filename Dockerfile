@@ -30,6 +30,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build --chown=node:node /app/bin ./bin
+COPY --from=build --chown=node:node /app/lib/model-scope.ts /app/lib/pi-sdk-internals.ts /app/lib/thinking-levels.ts ./lib/
 COPY --from=build --chown=node:node /app/.next ./.next
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/public ./public

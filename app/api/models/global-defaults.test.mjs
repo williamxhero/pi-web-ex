@@ -127,6 +127,32 @@ const plain = { asecond: provider("second") };
 const thinking = { ...provider("deep"), models: [{ id: "deep", name: "Reasoning", reasoning: true }] };
 const modelRef = (provider, modelId) => ({ provider, modelId });
 
+const observeStartup = (key) => `pi.on("session_start", (_e, ctx) => {
+      const model = ctx.model;
+      const observations = globalThis[Symbol.for(${json(key)})];
+      observations?.push(model ? { provider: model.provider, modelId: model.id } : null);
+      return register();
+    })`;
+
+async function readStartedSession(cwd) {
+  const { POST: newSession } = await jiti.import("../../agent/new/route.ts");
+  const { getRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
+  const response = await newSession(new Request("http://localhost/api/agent/new", {
+    method: "POST", body: json({ cwd, type: "ensure_session" }),
+  }));
+  assert.equal(response.status, 200, await response.clone().text());
+  const { sessionId } = await response.json();
+  const session = getRpcSession(sessionId);
+  assert.ok(session);
+  try {
+    await session.waitUntilReady();
+    const { model, thinkingLevel } = await session.send({ type: "get_state" });
+    return { model: model ? modelRef(model.provider, model.id) : null, thinkingLevel };
+  } finally {
+    await session.shutdown();
+  }
+}
+
 async function withExtension(name, source, run) {
   await mkdir(globalExtensions, { recursive: true });
   const path = join(globalExtensions, name + ".ts");
@@ -148,9 +174,11 @@ test("general uses a deferred global model after a project listing warmed its in
   await withExtension("deferring", `export default pi => {
     const key = Symbol.for("test:global-deferring");
     const register = () => pi.registerProvider("deferred", ${json(config)});
-    if (globalThis[key]) pi.on("session_start", register);
+    if (globalThis[key]) ${observeStartup("test:global-deferring-startup")};
     else { globalThis[key] = true; register(); }
   };`, async (path) => {
+    const observer = Symbol.for("test:global-deferring-startup");
+    const sessionStart = globalThis[observer] = [];
     process.env.PI_WEB_DEFERRED_KEY = "fixture-only";
     try {
       const projectListing = await (await GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(project)}`))).json();
@@ -174,18 +202,11 @@ test("general uses a deferred global model after a project listing warmed its in
 
       // The collision was intentionally warmed above; a new session's own
       // extension, not the General probe, supplies the actual chat model.
-      const { POST: newSession } = await jiti.import("../../agent/new/route.ts");
-      const response = await newSession(new Request("http://localhost/api/agent/new", {
-        method: "POST", body: json({ cwd: project, type: "ensure_session" }),
-      }));
-      assert.equal(response.status, 200);
-      const started = await response.json();
-      const { getRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
-      try {
-        assert.deepEqual([started.model, started.thinkingLevel], [modelRef("deferred", "deep"), "high"]);
-      } finally {
-        await getRpcSession(started.sessionId)?.shutdown();
-      }
+      const getState = await readStartedSession(project);
+      console.log("B5 warmed session_start", json(sessionStart));
+      console.log("B5 warmed get_state", json(getState));
+      assert.equal(sessionStart.length, 1);
+      assert.deepEqual(getState, { model: modelRef("deferred", "deep"), thinkingLevel: "high" });
 
       delete process.env.PI_WEB_DEFERRED_KEY;
       assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "stale auth must not make a deferred model selectable");
@@ -209,7 +230,11 @@ test("general uses a deferred global model after a project listing warmed its in
       assert.deepEqual(choices.map((m) => m.id), ["replacement"], "a new registration at the same path replaces stale models");
       await rm(path);
       assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "a withdrawn extension must not resurrect its provider");
-    } finally { delete process.env.PI_WEB_DEFERRED_KEY; }
+    } finally {
+      delete process.env.PI_WEB_DEFERRED_KEY;
+      delete globalThis[observer];
+      delete globalThis[Symbol.for("test:global-deferring")];
+    }
   });
 });
 
@@ -225,6 +250,9 @@ test("a global thinking PUT revalidates after an overlapping chat star changes t
   globalThis[key] = { entered, release, starts: 0 };
   await withExtension("race", `export default async () => {
     const gates = globalThis[Symbol.for("test:default-race-gates")];
+    // The legacy refresh and chat star still run in this fixture’s host.
+    // The isolated read gets its ordering from the host queue, not this gate.
+    if (!gates) return;
     const key = ["star", "global"][gates.starts++];
     if (key) { gates.entered[key].resolve(); await gates.release[key].promise; }
   };`, async () => {
@@ -259,7 +287,7 @@ test("General load, save and readback reuse extension factories without evicting
   await writeFile(modelsFile, json({ providers: plain }));
   const cwd = join(work, "factory-count-session");
   await mkdir(cwd);
-  await withExtension("count-factories", `const counts = globalThis[Symbol.for("test:general-extension-rebuilds")];
+  await withExtension("count-factories", `const counts = globalThis[Symbol.for("test:general-extension-rebuilds")] ?? { imports: 0, factories: 0 };
   counts.imports++;
   export default function () { counts.factories++; }`, async () => {
     const { startRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
@@ -279,7 +307,7 @@ test("General load, save and readback reuse extension factories without evicting
     const delta = (a, b) => Object.fromEntries(Object.keys(counts).map((field) => [field, a[field] - b[field]]));
     const result = { general: delta(afterGeneral, before), sameCwdSession: delta(counts, afterGeneral) };
     console.log("controlled extension counts", json(result));
-    assert.deepEqual(result.general, { imports: 0, factories: 0 }, "General should not rebuild a warmed installation runtime");
+    assert.deepEqual(result.general, { imports: 0, factories: 0 }, "General should not rebuild a warmed installation runtime in the Web host");
     assert.equal(result.sameCwdSession.imports, 0, "General should not evict the SDK's project-cwd import cache");
   });
   delete globalThis[key];
@@ -297,6 +325,203 @@ test("registration diagnostics are not a healthy global fallback or successful w
     assert.deepEqual(await savedSettings(), {});
   });
   assert.equal((await globalRead()).modelError, undefined, "repairing the installation makes the failure retryable");
+});
+
+test("a user extension initialized in a project cannot lend its model registration to General", async () => {
+  const project = join(work, "cwd-sensitive-project");
+  const neutral = join(work, "cwd-sensitive-neutral");
+  await mkdir(project);
+  await mkdir(neutral);
+  allowFileRoot(project);
+  allowFileRoot(neutral);
+  await writeFile(settingsFile, json({ defaultProvider: "asecond", defaultModel: "second" }));
+  await writeFile(modelsFile, json({ providers: plain }));
+  const key = Symbol.for("test:cwd-sensitive-registration");
+  const config = (id) => ({ ...thinking, apiKey: "fixture-private-key-not-for-response", models: [{ ...thinking.models[0], id }] });
+  const { POST: newSession } = await jiti.import("../../agent/new/route.ts");
+  const { getRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
+  const start = async (cwd) => {
+    const result = await newSession(new Request("http://localhost/api/agent/new", {
+      method: "POST", body: json({ cwd, type: "ensure_session" }),
+    }));
+    assert.equal(result.status, 200, await result.clone().text());
+    const started = await result.json();
+    await getRpcSession(started.sessionId)?.shutdown();
+    return started;
+  };
+  await withExtension("cwd-sensitive", `export default async pi => {
+    const key = Symbol.for("test:cwd-sensitive-registration");
+    const register = (local) => pi.registerProvider("cwd-sensitive", local ? ${json(config("project-model"))} : ${json(config("installation-model"))});
+    pi.on("session_start", (_event, ctx) => register(ctx.cwd.endsWith("cwd-sensitive-project")));
+    if (!globalThis[key]) {
+      // pi.exec defaults to the SDK extension cwd, not the server cwd.
+      const execution = await pi.exec(${json(process.execPath)}, ["-p", "process.cwd()"]);
+      if (execution.code !== 0) throw new Error("fixture could not read extension execution cwd");
+      globalThis[key] = true;
+      register(execution.stdout.trim().endsWith("cwd-sensitive-project"));
+    }
+  };`, async () => {
+    try {
+      const projectRead = await (await GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(project)}`))).json();
+      assert.ok(projectRead.modelList.some((m) => m.provider === "cwd-sensitive" && m.id === "project-model"));
+      const candidates = await globalRead(project);
+      const write = await save(modelRef("cwd-sensitive", "project-model"));
+      const saved = await savedSettings();
+      const actual = await start(neutral);
+      assert.ok(!json([candidates, actual, await write.clone().text()]).includes("fixture-private-key-not-for-response"));
+      assert.deepEqual({
+        modelError: candidates.modelError,
+        installationCandidate: candidates.modelList.some((m) => m.provider === "cwd-sensitive" && m.id === "installation-model"),
+        projectCandidate: candidates.modelList.some((m) => m.provider === "cwd-sensitive" && m.id === "project-model"),
+        write: write.status,
+        saved: modelRef(saved.defaultProvider, saved.defaultModel),
+        started: actual.model,
+      }, { modelError: undefined, installationCandidate: true, projectCandidate: false, write: 404, saved: modelRef("asecond", "second"), started: modelRef("asecond", "second") });
+    } finally { delete globalThis[key]; }
+  });
+});
+
+for (const kind of ["import", "factory"]) {
+  test(`General reports a real extension ${kind} failure and recovers in the same process`, async () => {
+    const marker = `fixture-private-${kind}-failure`;
+    const folder = join(work, `broken-${kind}`);
+    await mkdir(folder);
+    const dependency = join(folder, "generated.ts");
+    await writeFile(dependency, `export const check = () => { throw new Error(${json(marker)}); };`);
+    await writeFile(settingsFile, json({}));
+    await writeFile(modelsFile, json({ providers: plain }));
+    const check = kind === "import" ? "check(); export default () => {};" : "export default () => check();";
+    await withExtension(`broken-${kind}`, `import { check } from ${json(dependency.replaceAll("\\", "/"))}; ${check}`, async () => {
+      const broken = await globalRead();
+      const rejected = await save(modelRef("asecond", "second"));
+      const stored = await savedSettings();
+      await writeFile(dependency, "export const check = () => {};");
+      const repaired = await globalRead();
+      const accepted = await save(modelRef("asecond", "second"));
+      assert.ok(!json([broken, await rejected.clone().text()]).includes(marker));
+      assert.deepEqual({
+        failure: Boolean(broken.modelError), rejected: rejected.status, stored,
+        recovered: repaired.modelError === undefined, accepted: accepted.status,
+      }, { failure: true, rejected: 500, stored: {}, recovered: true, accepted: 200 });
+    });
+  });
+}
+
+test("a new session uses a project model-specific thinking level without a scope pin", async () => {
+  await writeFile(settingsFile, json({ defaultProvider: "reasoning", defaultModel: "deep", defaultThinkingLevel: "high" }));
+  await writeFile(modelsFile, json({ providers: { reasoning: thinking } }));
+  const project = join(work, "model-thinking-precedence");
+  await mkdir(join(project, ".pi"), { recursive: true });
+  allowFileRoot(project);
+  await writeFile(join(project, ".pi", "settings.json"), json({ defaultThinkingLevel: "low", modelThinkingLevels: { "reasoning/deep": "medium" } }));
+  assert.equal((await trust(new Request("http://localhost/api/project-trust", {
+    method: "POST", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" }, body: json({ cwd: project }),
+  }))).status, 200);
+  const { POST: newSession } = await jiti.import("../../agent/new/route.ts");
+  const response = await newSession(new Request("http://localhost/api/agent/new", {
+    method: "POST", body: json({ cwd: project, type: "ensure_session" }),
+  }));
+  assert.equal(response.status, 200, await response.clone().text());
+  const started = await response.json();
+  const { getRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
+  try {
+    assert.deepEqual([started.model, started.thinkingLevel], [modelRef("reasoning", "deep"), "medium"]);
+  } finally {
+    await getRpcSession(started.sessionId)?.shutdown();
+  }
+});
+
+test("a changed extension dependency replaces deferred choices and real startup, including fallback and recovery", async () => {
+  await writeFile(settingsFile, json({ defaultProvider: "versioned", defaultModel: "v1", defaultThinkingLevel: "high" }));
+  await writeFile(modelsFile, json({ providers: plain }));
+  const project = join(work, "dependency-project");
+  await mkdir(project);
+  allowFileRoot(project);
+  const dependency = join(project, "version.ts");
+  const setVersion = (version) => writeFile(dependency, `export const version = ${json(version)};`);
+  await setVersion("v1");
+  const key = Symbol.for("test:versioned-deferred");
+  await withExtension("versioned-deferred", `import { version } from ${json(dependency.replaceAll("\\", "/"))};
+    export default pi => {
+      const register = () => pi.registerProvider("versioned", {
+        ...${json(thinking)}, models: [{ id: version, name: version, reasoning: true }],
+      });
+      const key = Symbol.for("test:versioned-deferred");
+      if (globalThis[key]) ${observeStartup("test:versioned-deferred-startup")};
+      else { globalThis[key] = true; register(); }
+    };`, async () => {
+    const observer = Symbol.for("test:versioned-deferred-startup");
+    const before = await readFile(settingsFile);
+    const phases = [];
+    try {
+      for (const [phase, version] of [["initial", "v1"], ["changed", "v2"], ["restored", "v1"]]) {
+        if (phase !== "initial") await setVersion(version);
+        const candidates = (await globalRead()).modelList.filter((m) => m.provider === "versioned").map((m) => m.id);
+        console.log(`B5 dependency ${phase} candidates`, json(candidates));
+        const sessionStart = globalThis[observer] = [];
+        const getState = await readStartedSession(project);
+        console.log(`B5 dependency ${phase} session_start`, json(sessionStart));
+        console.log(`B5 dependency ${phase} get_state`, json(getState));
+        const unchanged = before.equals(await readFile(settingsFile));
+        console.log(`B5 dependency ${phase} settings unchanged`, unchanged);
+        phases.push({ candidates, sessionStart, getState, unchanged });
+      }
+    } finally {
+      delete globalThis[observer];
+      delete globalThis[key];
+      const after = await readFile(settingsFile);
+      console.log("B5 dependency settings bytes", json({ unchanged: before.equals(after), before: before.toString("hex"), after: after.toString("hex") }));
+      assert.deepEqual(after, before);
+    }
+    const fallback = modelRef("asecond", "second");
+    const saved = modelRef("versioned", "v1");
+    assert.deepEqual(phases.map(({ candidates }) => candidates), [["v1"], ["v2"], ["v1"]]);
+    assert.deepEqual(phases.map(({ sessionStart }) => sessionStart), [[fallback], [fallback], [fallback]]);
+    assert.deepEqual(phases.map(({ getState }) => getState), [
+      { model: saved, thinkingLevel: "high" },
+      { model: fallback, thinkingLevel: "off" },
+      { model: saved, thinkingLevel: "high" },
+    ]);
+    assert.deepEqual(phases.map(({ unchanged }) => unchanged), [true, true, true]);
+  });
+});
+
+test("a queued write attempts validation and commits after the preceding write fails", async () => {
+  await writeFile(settingsFile, json({ defaultProvider: "asecond", defaultModel: "second" }));
+  await writeFile(modelsFile, json({ providers: { ...plain, reasoning: thinking } }));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const key = Symbol.for("test:queue-after-failure");
+  globalThis[key] = { entered, release };
+  await withExtension("queued-after-failure", `export default async () => {
+    const gates = globalThis[Symbol.for("test:queue-after-failure")];
+    if (!gates) return; // The queued Web refresh is the gate; the worker must remain independent.
+    gates.entered.resolve();
+    await gates.release.promise;
+  };`, async () => {
+    const first = save({ thinkingLevel: "high" });
+    let second;
+    try {
+      await entered.promise;
+      const bodyRead = Promise.withResolvers();
+      const req = new Request("http://localhost/api/models/default?scope=global", { method: "PUT" });
+      req.json = async () => { bodyRead.resolve(); return modelRef("reasoning", "deep"); };
+      second = PUT(req);
+      await bodyRead.promise;
+      // json() has returned and the route continuation can enqueue.
+      await new Promise(setImmediate);
+      assert.equal((await savedSettings()).defaultModel, "second");
+      release.resolve();
+      const [rejected, committed] = await Promise.all([first, second]);
+      assert.deepEqual([rejected.status, committed.status, await savedSettings()], [400, 200, {
+        defaultProvider: "reasoning", defaultModel: "deep",
+      }]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first, second]);
+      delete globalThis[key];
+    }
+  });
 });
 
 test("global reads and writes yield and retry when another settings action is releasing the SDK lock", async () => {

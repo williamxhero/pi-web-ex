@@ -16,7 +16,10 @@ if (existsSync(join(root, ".next", "turbopack"))) {
 }
 const stage = mkdtempSync(join(tmpdir(), "pi-web-ex-pack-"));
 try {
-  for (const entry of ["bin", "plugin-configs", "public", ".next", "next.config.ts", "fork-version.json", "README.md", "LICENSE"]) {
+  // The candidate worker runs directly with Node, outside Next’s server bundle.
+  const workerSources = ["lib/model-scope.ts", "lib/pi-sdk-internals.ts", "lib/thinking-levels.ts"];
+  mkdirSync(join(stage, "lib"));
+  for (const entry of ["bin", "plugin-configs", "public", ".next", "next.config.ts", "fork-version.json", "README.md", "LICENSE", ...workerSources]) {
     cpSync(join(root, entry), join(stage, entry), { recursive: true, filter: (file) => !file.endsWith(".map") && file !== join(root, ".next", "cache") && file !== join(root, ".next", "dev") });
   }
   const manifest = { ...source, upstreamVersion: ex.UPSTREAM_VERSION, version: ex.APP_VERSION };
@@ -28,7 +31,7 @@ try {
   if (result.status !== 0 || result.error) throw result.error ?? new Error(result.stderr || "npm pack failed");
   const [archive] = JSON.parse(result.stdout);
   if (archive.version !== ex.APP_VERSION || archive.name !== ex.EX_PACKAGE) throw new Error("Unexpected npm pack metadata");
-  const required = [".next/BUILD_ID", "bin/pi-web.js", "bin/ex-product.js", "fork-version.json", "public/icons/icon-192.png"];
+  const required = [".next/BUILD_ID", "bin/pi-web.js", "bin/ex-product.js", "fork-version.json", "public/icons/icon-192.png", "bin/global-model-candidate-worker.mjs", ...workerSources];
   for (const file of required) {
     if (!archive.files.some((entry) => entry.path === file)) throw new Error("Missing packed file: " + file);
   }

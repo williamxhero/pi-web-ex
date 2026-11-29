@@ -1,7 +1,6 @@
 import { stat } from "fs/promises";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { resolve } from "path";
-import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionServices, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
   projectSettingsPath,
   shadowingProjectKeys,
@@ -16,8 +15,8 @@ import { invalidateModelsCache } from "@/lib/models-cache";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { isThinkingLevel } from "@/lib/thinking-levels";
-import { errorMessage } from "@/lib/errors";
-import { loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
+import { errorCode, errorMessage } from "@/lib/errors";
+import { GLOBAL_MODEL_CONFIGURATION_ERROR, loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
 import { serializeByKey } from "@/lib/key-serializer";
 
 export const dynamic = "force-dynamic";
@@ -139,20 +138,24 @@ function saveDefault(operation: () => Promise<Response>) {
 }
 
 async function saveGlobalDefault(edit: DefaultPreferencesEdit) {
-  const { scope, model, settingsManager, modelRuntime } = await loadGlobalModelDefaults();
-  if (modelRuntime.getError()) {
-    return Response.json({ error: "Could not load the global model configuration" }, { status: 500 });
-  }
+  const { candidates, startupThinkingLevels } = await loadGlobalModelDefaults();
   if (edit.model) {
     const { provider, modelId } = edit.model;
-    if (!scope.visible.some((candidate) => candidate.provider === provider && candidate.id === modelId)) {
+    if (!candidates.modelList.some(({ provider: candidateProvider, id }) => candidateProvider === provider && id === modelId)) {
       return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
     }
   }
-  if (edit.thinkingLevel && (!model || !getSupportedThinkingLevels(model).includes(edit.thinkingLevel))) {
+  if (edit.thinkingLevel && !startupThinkingLevels.includes(edit.thinkingLevel)) {
     return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
   }
-  await writeDefaultPreferences(settingsManager, edit);
+  const agentDir = getAgentDir();
+  try {
+    const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+    await writeDefaultPreferences(settingsManager, edit);
+  } catch (error) {
+    if (errorCode(error) === "ELOCKED") throw error;
+    throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+  }
   return saved(edit);
 }
 

@@ -128,7 +128,7 @@ function startServer({ port, hostname, openBrowser }) {
     windowsHide: true,
     shell: false,
     stdio: ["inherit", "pipe", "inherit"],
-    env: { ...process.env, PI_WEB_HOSTNAME: hostname },
+    env: { ...process.env, PI_WEB_HOSTNAME: hostname, PI_WEB_PACKAGE_DIR: pkgDir },
   });
   wireChildProcessLifecycle(child);
 

@@ -281,6 +281,23 @@ await withAcceptanceCleanup(async () => {
   await anotherProject.close();
   mark('PASS real plain and project-overridden new sessions without server restart');
 
+  // On a separate project with no scope pin, verify the model-specific level
+  // against both the real new-session response and the provider request.
+  const perModelCwd = join(work, 'project-model-level');
+  const perModelPi = join(perModelCwd, '.pi');
+  await mkdir(perModelPi, { recursive: true });
+  await writeJson(join(perModelPi, 'settings.json'), {
+    defaultThinkingLevel: 'low', modelThinkingLevels: { 'alpha/deep': 'medium' },
+  });
+  await api('/api/cwd/validate', { cwd: perModelCwd });
+  assert.equal((await api('/api/project-trust', { cwd: perModelCwd })).trusted, true);
+  const perModelPage = await context.newPage();
+  await perModelPage.goto(draftUrl(perModelCwd));
+  const perModel = await start(perModelPage, ['alpha', 'deep', 'medium'], 'model level wins without a project scope pin');
+  assert.equal(perModel.request.thinkingLevel, undefined);
+  await perModelPage.close();
+  mark('PASS model-specific project thinking priority in real startup and provider request, without a scope pin');
+
   const hand = await context.newPage();
   await hand.goto(draftUrl(neutral));
   hand.setDefaultTimeout(30_000);
@@ -404,6 +421,40 @@ await withAcceptanceCleanup(async () => {
   assert.deepEqual([fallback.model.provider, fallback.model.modelId, fallback.thinkingLevel], ['beta', 'plain', 'off']);
   assert.equal(await readFile(settings, 'utf8'), beforeInvalid);
   mark('PASS real write failure, retry, load error, empty choices, and invalid saved model never backfilled');
+  await closeSettings(hand);
+  await writeJson(models, { providers });
+  const restoredPage = await context.newPage();
+  await restoredPage.goto(draftUrl(neutral));
+  const restored = await start(restoredPage, ['alpha', 'deep', 'off'], 'restored model automatically used by a new chat');
+  assert.equal(restored.request.provider, undefined);
+  assert.equal(await readFile(settings, 'utf8'), beforeInvalid);
+  mark('PASS restored model is used by an actual new prompt without resaving');
+
+  const extensionDir = join(agent, 'extensions');
+  await mkdir(extensionDir, { recursive: true });
+  const broken = join(extensionDir, 'load-proof.ts');
+  const dependency = join(agent, 'synthetic-extension-dependency.ts');
+  const failure = 'fixture-do-not-echo-extension-failure';
+  const dependencyImport = JSON.stringify(dependency.replaceAll('\\', '/'));
+  const observed = [];
+  for (const kind of ['import', 'factory']) {
+    await writeFile(dependency, `export function validate() { throw new Error(${JSON.stringify(failure)}); }`);
+    await writeFile(broken, `import { validate } from ${dependencyImport}; ${kind === 'import' ? 'validate(); export default () => {};' : 'export default () => validate();'}`);
+    const extensionGroup = await openSettings(restoredPage);
+    const error = extensionGroup.getByRole('alert').filter({ hasText: 'Could not load' });
+    const failed = await error.isVisible();
+    const disabled = await modelSelect(extensionGroup).isDisabled();
+    const rendered = await extensionGroup.textContent();
+    await writeFile(dependency, 'export function validate() {}');
+    if (failed) {
+      await extensionGroup.getByRole('button', { name: 'Reload defaults' }).click();
+      await expect(modelSelect(extensionGroup)).toHaveValue(modelValue('alpha', 'deep'));
+    }
+    await closeSettings(restoredPage);
+    observed.push({ kind, failed, disabled, hidesErrorDetail: !rendered.includes(failure) });
+  }
+  assert.deepEqual(observed, ['import', 'factory'].map((kind) => ({ kind, failed: true, disabled: true, hidesErrorDetail: true })));
+  mark('PASS real extension import/factory errors render a safe retry and recover in the same browser');
   await context.close();
 }, async () => {
   const results = await Promise.allSettled([
