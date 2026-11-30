@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { mkdtemp, appendFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -108,6 +110,28 @@ test("stable disk distinguishes another branch from a leaf removed by a rewrite"
   const removed = await check("removed-leaf");
   assert.equal(removed.requestedLeafExists, false);
   assert.equal(removed.context.messages.at(-1).content, "Branch B");
+});
+
+test("a full GET cannot confirm branch removal when the file changes during the read", async (t) => {
+  const { id, path, params, manager } = await fixture(t);
+  globalThis.__piSessions.delete(id);
+  const stat = fs.stat;
+  let revisionReads = 0;
+  const mockStat = t.mock.method(fs, "stat", async (file, options) => {
+    if (typeof file === "string" && resolve(file) === resolve(path) && options?.bigint && ++revisionReads === 2) {
+      await appendFile(path, JSON.stringify({ type: "message", id: "saved-branch", parentId: manager.getLeafId(), timestamp: new Date().toISOString(), message: { role: "user", content: "Saved branch", timestamp: 2 } }) + "\n");
+    }
+    return stat(file, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mockStat.mock.restore(); syncBuiltinESMExports(); });
+  const { GET } = await jiti.import("./[id]/route.ts");
+  const response = await GET(new Request(`http://localhost/api/sessions/${id}?tree=summary&preserveLeaf=saved-branch`), params);
+  assert.equal(response.status, 200);
+  const detail = await response.json();
+  assert.equal(revisionReads, 2);
+  assert.equal(detail.diskRevision, null);
+  assert.notEqual(detail.requestedLeafExists, false);
 });
 
 test("an old cursor cannot prepend an unrelated branch after the branch changed", async (t) => {

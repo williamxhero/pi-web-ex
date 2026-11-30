@@ -177,7 +177,11 @@ export async function GET(
       sessionId: id, filePath, info, leafId, tree,
       ...(summaryTree ? { treeFormat: "summary" as const } : {}),
       snapshotRevision, diskRevision, context, stats, totalActiveMs,
-      ...(preserveLeaf ? { preservesLeaf, requestedLeafExists: Boolean(sm.getEntry(preserveLeaf)) } : {}),
+      ...(preserveLeaf ? { preservesLeaf } : {}),
+      // Only a stable disk read of this session can establish branch removal.
+      ...(preserveLeaf && diskRevision && header?.id === id
+        ? { requestedLeafExists: Boolean(sm.getEntry(preserveLeaf)) }
+        : {}),
       ...(toolNames !== undefined ? { toolNames } : {}),
       ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
     }, { headers: NO_STORE });

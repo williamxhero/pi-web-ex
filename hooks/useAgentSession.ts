@@ -980,7 +980,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!ownsPresentation) return null;
       const busy = agentRunningRef.current || bashRunningRef.current || isCompactingRef.current;
       const revalidating = Boolean(options?.checkDisk || restoringHistory);
-      const historyInvalid = revalidating && !busy && d.requestedLeafExists === false;
+      // A live manager or a racing full read cannot invalidate a saved leaf.
+      const historyInvalid = revalidating && !busy && Boolean(preservedLeaf && d.diskRevision)
+        && d.requestedLeafExists === false;
       const preservePresentation = options?.metadataOnly || (options?.checkDisk && busy)
         || (!historyInvalid && ((revalidating && (presentationRef.current.paged || presentationRef.current.explicitLeaf))
           || (preservedLeaf && d.preservesLeaf !== true && d.leafId !== preservedLeaf)));
