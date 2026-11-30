@@ -77,7 +77,7 @@ import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { AgentEndInfo, NewSessionChoices } from "@/hooks/useAgentSession";
 import { createHotSessionScheduler } from "@/lib/session-hot-scheduler";
-import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
+import { deleteSessionViewSnapshot, getSessionViewSnapshot, setSessionViewSnapshot } from "@/lib/session-view-cache";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { formatActiveDuration, formatCompactCount, formatCostShort } from "@/lib/session-stats-format";
 import type { FileViewerState } from "@/lib/file-viewer-state";
@@ -262,6 +262,11 @@ export function AppShell() {
   const sessionScrollPositionsRef = useRef(new Map<string, ChatScrollPosition>());
   const handleSessionScrollPositionChange = useCallback((sessionId: string, position: ChatScrollPosition) => {
     sessionScrollPositionsRef.current.set(sessionId, position);
+    const snapshot = getSessionViewSnapshot(sessionId, false);
+    if (snapshot && snapshot.historyView !== "branch") {
+      const historyView = position.atBottom ? undefined : "paged";
+      if (snapshot.historyView !== historyView) setSessionViewSnapshot({ ...snapshot, historyView });
+    }
   }, []);
   const [searchTarget, setSearchTarget] = useState<{ sessionId: string; entryId: string; blockIndex?: number } | null>(null);
   const handleSearchTargetHandled = useCallback((target: { sessionId: string; entryId: string }) => {

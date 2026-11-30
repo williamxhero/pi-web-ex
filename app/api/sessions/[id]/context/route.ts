@@ -35,6 +35,13 @@ export async function GET(
     const entries = sm.getEntries();
     // Without a leaf, pi's own, as the full read walks from: the reply names it.
     const branchLeafId = leafId ?? sm.getLeafId();
+    const branchLeaf = branchLeafId ? sm.getEntry(branchLeafId) : undefined;
+    if (leafId && !branchLeaf) return NextResponse.json({ error: "History branch is no longer available" }, { status: 409 });
+    if (before) {
+      let entry = branchLeaf;
+      while (entry && entry.id !== before) entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
+      if (!entry) return NextResponse.json({ error: "History cursor is not on this branch" }, { status: 409 });
+    }
     const transcriptNotices = readSessionTranscriptNotices({
       entries: entries as unknown as SessionEntry[],
       cwd: sm.getHeader()?.cwd ?? "",

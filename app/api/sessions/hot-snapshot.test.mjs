@@ -88,6 +88,39 @@ test("unchanged foreground checks avoid the tree and active wrappers retain owne
   assert.equal((await getDetail(request(), params)).status, 204);
 });
 
+test("stable disk distinguishes another branch from a leaf removed by a rewrite", async (t) => {
+  const { id, path, params, manager, snapshot } = await fixture(t, { isRunning: () => false, evictIfDiskAhead: () => true });
+  const originalLeaf = manager.getLeafId();
+  const { diskRevision } = await (await snapshot()).json();
+  const external = SessionManager.open(path);
+  external.appendMessage({ role: "user", content: "Branch A", timestamp: 2 });
+  const otherLeaf = external.getLeafId();
+  external.branch(originalLeaf);
+  external.appendMessage({ role: "user", content: "Branch B", timestamp: 3 });
+  const check = async (leaf) => {
+    const response = await getDetail(new Request(`http://localhost/api/sessions/${id}?ifDiskRevision=${diskRevision}&preserveLeaf=${leaf}`), params);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const branch = await check(otherLeaf);
+  assert.equal(branch.preservesLeaf, false);
+  assert.equal(branch.requestedLeafExists, true);
+  const removed = await check("removed-leaf");
+  assert.equal(removed.requestedLeafExists, false);
+  assert.equal(removed.context.messages.at(-1).content, "Branch B");
+});
+
+test("an old cursor cannot prepend an unrelated branch after the branch changed", async (t) => {
+  const { id, params, manager } = await fixture(t);
+  const root = manager.getLeafId();
+  manager.appendMessage({ role: "user", content: "Branch A", timestamp: 2 });
+  const oldCursor = manager.getLeafId();
+  manager.branch(root);
+  manager.appendMessage({ role: "user", content: "Branch B", timestamp: 3 });
+  const url = `http://localhost/api/sessions/${id}/context?leafId=${manager.getLeafId()}&before=${oldCursor}`;
+  assert.equal((await getContext(new Request(url), params)).status, 409);
+});
+
 test("batch metadata is limited, untrusted requests are refused, and unknown ids do not discover files", async (t) => {
   const { id } = await fixture(t);
   assert.equal((await probe(Array.from({ length: 11 }, () => id))).status, 400);

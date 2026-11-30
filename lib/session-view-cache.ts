@@ -20,6 +20,8 @@ export interface SessionViewSnapshot {
 	revision: string;
 	/** Only supplied for an actual read from stable disk, never from a live wrapper. */
 	diskRevision?: string;
+	/** A user-chosen branch or a bounded base page for restoring older history. */
+	historyView?: "branch" | "paged";
 	hasBranches?: boolean;
 	toolNames?: string[];
 	messages: AgentMessage[];

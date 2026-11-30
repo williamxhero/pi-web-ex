@@ -87,6 +87,7 @@ export interface SessionData {
   diskRevision?: string | null;
   hasBranches?: boolean;
   preservesLeaf?: boolean;
+  requestedLeafExists?: boolean;
   /** "summary" when `tree` carries the body-free navigation format. */
   treeFormat?: "summary";
   context: {
@@ -642,7 +643,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const unconfirmedSendRef = useRef<UnconfirmedSend | null>(null);
   // The context the newest session read found, and the order its request
   // started in: only a read started after the run settled can settle it.
-  const presentationRef = useRef({ generation: 0, explicitLeaf: false, paged: false });
+  const presentationRef = useRef({
+    generation: 0,
+    explicitLeaf: initialSnapshot?.historyView === "branch",
+    paged: initialSnapshot?.historyView === "paged" || Boolean(opts.deferInitialScroll),
+  });
   const liveStateGeneration = useRef(0);
   const stateReadSequence = useRef(0);
   const diskPreviewRef = useRef(initialSnapshot?.diskRevision ? initialSnapshot : null);
@@ -903,7 +908,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyLiveUsage, syncLiveModel]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean }) => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean }) => {
     // Single-flight: concurrent reads for the same session (mount + SSE settle +
     // reconcile) share one request unless the caller forces a fresh read.
     const flightKey = options?.force ? `force:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
@@ -931,7 +936,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         params.set("ifDiskRevision", preview.diskRevision);
         if (preview.leafId) params.set("ifDiskLeaf", preview.leafId);
       }
-      if (preview?.leafId) params.set("preserveLeaf", preview.leafId);
+      const restoringHistory = options?.restoreHistory && activeLeafIdRef.current !== null
+        && (presentationRef.current.explicitLeaf || presentationRef.current.paged);
+      const preservedLeaf = preview?.leafId ?? (restoringHistory ? activeLeafIdRef.current : null);
+      if (preservedLeaf) params.set("preserveLeaf", preservedLeaf);
       const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
       if (!current()) return null;
       if (sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1") {
@@ -941,7 +949,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (res.status === 204) return null;
       if (res.status === 404) {
         if (sessionReadSeqRef.current !== readSeq) return null;
-        if (showLoading) {
+        if (showLoading || options?.checkDisk) {
           setData(null);
           setActiveLeafId(null);
           setMessages([]);
@@ -970,14 +978,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       const ownsPresentation = presentation === presentationRef.current.generation && promptRunIdRef.current === runId;
       if (!ownsPresentation) return null;
-      const preservePresentation = options?.metadataOnly
-        || (options?.checkDisk && (agentRunningRef.current || bashRunningRef.current || isCompactingRef.current || presentationRef.current.paged || presentationRef.current.explicitLeaf))
-        || (preview?.leafId && d.preservesLeaf !== true && d.leafId !== preview.leafId);
+      const busy = agentRunningRef.current || bashRunningRef.current || isCompactingRef.current;
+      const revalidating = Boolean(options?.checkDisk || restoringHistory);
+      const historyInvalid = revalidating && !busy && d.requestedLeafExists === false;
+      const preservePresentation = options?.metadataOnly || (options?.checkDisk && busy)
+        || (!historyInvalid && ((revalidating && (presentationRef.current.paged || presentationRef.current.explicitLeaf))
+          || (preservedLeaf && d.preservesLeaf !== true && d.leafId !== preservedLeaf)));
       if (preservePresentation) {
         if (!options?.checkDisk) setData((previous) => previous?.sessionId === sid ? {
           ...previous, tree: d.tree, stats: d.stats, totalActiveMs: d.totalActiveMs, filePath: d.filePath,
         } : previous);
         return includeState ? loadSelectedState(sid) : null;
+      }
+      if (historyInvalid || (!revalidating && !options?.metadataOnly && !busy && !options?.checkDisk)) {
+        // A full foreground read (e.g. after a run or navigation) owns its new cursor.
+        // A deliberate navigation keeps its explicit leaf, but drops older pages.
+        presentationRef.current = { generation: presentation + 1, explicitLeaf: !historyInvalid && presentationRef.current.explicitLeaf, paged: false };
       }
       if (preview && !options?.checkDisk) diskPreviewRef.current = null;
       if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
@@ -989,7 +1005,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // only need the server's tree/leaf/stats — never a history reset.
       const cached = getSessionViewSnapshot(sid);
       const revisionUnchanged = Boolean(
-        d.snapshotRevision
+        !historyInvalid && d.snapshotRevision
         && cached?.revision === d.snapshotRevision
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
@@ -1033,6 +1049,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           sessionId: sid,
           revision: d.snapshotRevision,
           diskRevision: d.diskRevision ?? undefined,
+          historyView: presentationRef.current.explicitLeaf ? "branch" as const : undefined,
           hasBranches: d.hasBranches,
           toolNames: d.toolNames,
           messages: d.context.messages,
@@ -1041,7 +1058,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           oldestEntryId: d.context.oldestEntryId,
           hasMore: d.context.hasMore,
           turnsBefore: d.context.turnsBefore ?? 0,
-          summaryTree: d.tree,
+          summaryTree: undefined,
           thinkingLevel: d.context.thinkingLevel,
           model: d.context.model,
           stats: d.stats,
@@ -1076,7 +1093,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [loadSelectedState, setToolPresetState]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
+    const cacheEpoch = sessionViewCacheEpoch();
     if (before) {
+      const base = getSessionViewSnapshot(sid, false);
+      if (base && !base.historyView) setSessionViewSnapshot({ ...base, historyView: "paged" });
       presentationRef.current.paged = true;
       presentationRef.current.generation++;
     }
@@ -1091,7 +1111,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const url = `/api/sessions/${encodeURIComponent(sid)}/context?${params}`;
       const res = await fetch(url, { signal: options?.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as { context: SessionData["context"] };
+      const d = await res.json() as { context: SessionData["context"]; leafId?: string | null };
       if (sessionIdRef.current !== sid || options?.signal?.aborted || !sessionHookMountedRef.current
         || generation !== presentationRef.current.generation) return;
       setHistoryCursor(d.context.oldestEntryId);
@@ -1114,8 +1134,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setMessages((prev) => [...d.context.messages, ...prev]);
         setEntryIds((prev) => [...d.context.entryIds, ...prev]);
       } else {
+        const chosenLeaf = d.leafId ?? leafId;
+        setActiveLeafId(chosenLeaf);
         setMessages(d.context.messages);
         setEntryIds(d.context.entryIds ?? []);
+        const base = getSessionViewSnapshot(sid, false);
+        if (base && chosenLeaf && sessionViewCacheEpoch() === cacheEpoch) {
+          setSessionViewSnapshot({
+            ...base, ...d.context, leafId: chosenLeaf, historyView: presentationRef.current.explicitLeaf ? "branch" : undefined,
+            summaryTree: undefined,
+            loadedEntryIds: d.context.entryIds, turnsBefore: d.context.turnsBefore ?? 0,
+          });
+        }
       }
       return d.context;
     } catch (e) {
@@ -1955,6 +1985,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
    */
   const idleMessageReadWanted = useCallback((sid: string) => (
     sessionHookMountedRef.current && sessionIdRef.current === sid && !agentRunningRef.current
+      && !presentationRef.current.explicitLeaf
   ), []);
   // The leaf an append moved the view to. activeLeafId stays the last full
   // read's, as the tree the navigator finds it in does; /clone copies this one
@@ -1978,7 +2009,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ? entriesAfter(anchor, { messages: context.messages, entryIds: context.entryIds ?? [] })
       : null;
     if (!added) {
-      await loadSession(sid);
+      await loadSession(sid, false, false, { restoreHistory: true });
       return;
     }
     if (added.entryIds.length === 0) return;
@@ -2740,12 +2771,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // appends to. Switching only the view would render the live run under
     // another branch, so the switch waits for the run like the server does.
     if (bashRunningRef.current || agentRunningRef.current || isCompacting) return;
-    presentationRef.current = { generation: presentationRef.current.generation + 1, explicitLeaf: true, paged: false };
-    diskPreviewRef.current = null;
-    setActiveLeafId(leafId);
     const sid = sessionIdRef.current;
     if (!sid) return;
-    await loadContext(sid, leafId);
+    const previous = presentationRef.current;
+    const generation = previous.generation + 1;
+    presentationRef.current = { generation, explicitLeaf: Boolean(leafId), paged: false };
+    const context = await loadContext(sid, leafId);
+    if (presentationRef.current.generation !== generation) return;
+    if (!context) {
+      presentationRef.current = { ...previous, generation };
+      return;
+    }
+    diskPreviewRef.current = null;
     if (leafId) {
       sendAgentCommand(sid, { type: "navigate_tree", targetId: leafId }).catch(() => {});
     }
@@ -3473,7 +3510,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setEventStreamReattachCount((count) => count + 1);
     if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || sessionPropIdRef.current !== sid) return;
     maintainEventsConnected(sid);
-    void loadSession(sid, false, true).then((loadedAgentState) => {
+    void loadSession(sid, false, true, { restoreHistory: true }).then((loadedAgentState) => {
       if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
       applyLoadedAgentState(sid, loadedAgentState);
     });
@@ -3533,7 +3570,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void loadSelectedState(sid).then(applyState);
         void loadSession(sid, false, false, { checkDisk: true });
       } else {
-        void loadSession(sid, !initialSnapshot, true, { force: true }).then(applyState);
+        void loadSession(sid, !initialSnapshot, true, { force: true, restoreHistory: true }).then(applyState);
       }
     }
     return () => {
@@ -3552,7 +3589,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const sid = sessionIdRef.current;
       const currentData = dataRef.current;
       if (sid && endedSessionRef.current !== sid && currentData && currentData.sessionId === sid && currentData.snapshotRevision
-        && !currentData.diskRevision && !presentationRef.current.paged && lastCacheWriteEpoch.current === sessionViewCacheEpoch()) {
+        && !currentData.diskRevision && !presentationRef.current.paged && !presentationRef.current.explicitLeaf
+        && lastCacheWriteEpoch.current === sessionViewCacheEpoch()) {
         const existing = getSessionViewSnapshot(sid);
         const entryIds = entryIdsRef.current;
         const coverable = !existing || snapshotCoversLoadedEntries(existing, entryIds);
@@ -3567,7 +3605,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             oldestEntryId: historyCursorRef.current,
             hasMore: hasEarlierMessagesRef.current,
             turnsBefore: earlierTurnCountRef.current,
-            summaryTree: currentData.tree,
+            summaryTree: undefined,
             thinkingLevel: currentData.context.thinkingLevel,
             model: currentData.context.model,
             stats: currentData.stats,
@@ -3593,9 +3631,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   useEffect(() => {
     const sid = session?.id;
-    if (!sid || !opts.sessionDetailsRequested || !initialSnapshot?.diskRevision || dataRef.current?.tree.length) return;
+    if (!sid || !opts.sessionDetailsRequested || dataRef.current?.tree.length) return;
     void loadSession(sid, false, false, { metadataOnly: true });
-  }, [session?.id, opts.sessionDetailsRequested, initialSnapshot, loadSession]);
+  }, [session?.id, opts.sessionDetailsRequested, loadSession]);
 
   useEffect(() => {
     const sid = session?.id;

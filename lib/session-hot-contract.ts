@@ -11,6 +11,7 @@ export interface LatestSessionPage {
   leafId: string | null;
   hasBranches: boolean;
   preservesLeaf?: boolean;
+  requestedLeafExists?: boolean;
   context: SessionContext;
   toolNames?: string[];
 }

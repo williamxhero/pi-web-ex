@@ -177,7 +177,7 @@ export async function GET(
       sessionId: id, filePath, info, leafId, tree,
       ...(summaryTree ? { treeFormat: "summary" as const } : {}),
       snapshotRevision, diskRevision, context, stats, totalActiveMs,
-      ...(preserveLeaf ? { preservesLeaf } : {}),
+      ...(preserveLeaf ? { preservesLeaf, requestedLeafExists: Boolean(sm.getEntry(preserveLeaf)) } : {}),
       ...(toolNames !== undefined ? { toolNames } : {}),
       ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
     }, { headers: NO_STORE });

@@ -108,7 +108,9 @@ export function createHotSessionScheduler() {
       for (const [id, visit] of candidates) {
         const token = revisions[id];
         if (foreground === id || reads.has(id) || visits.get(id) !== visit) continue;
-        if (token && visit.refused !== token && getSessionViewSnapshot(id, false)?.diskRevision !== token) queue.set(id, token);
+        const snapshot = getSessionViewSnapshot(id, false);
+        // The latest disk page has no authority over a reader's branch or anchor.
+        if (token && visit.refused !== token && !snapshot?.historyView && snapshot?.diskRevision !== token) queue.set(id, token);
         else queue.delete(id);
       }
       pump();

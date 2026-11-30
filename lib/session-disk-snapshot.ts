@@ -73,7 +73,7 @@ export async function readStableLatestPage(id: string, preserveLeaf?: string): P
             if (leaf === preserveLeaf) { preservesLeaf = true; break; }
           }
         }
-        const body = JSON.stringify({ sessionId: id, diskRevision: fp, leafId, hasBranches, preservesLeaf, context, toolNames } satisfies LatestSessionPage);
+        const body = JSON.stringify({ sessionId: id, diskRevision: fp, leafId, hasBranches, preservesLeaf, requestedLeafExists: preserveLeaf ? seen.has(preserveLeaf) : undefined, context, toolNames } satisfies LatestSessionPage);
         if (sessionDiskRevision(await file.stat({ bigint: true })) !== fp || await readDiskRevision(path) !== fp) continue;
         if (Buffer.byteLength(body) > MAX_HOT_SESSION_BYTES) return refusal(413, "Latest window too large to prewarm");
         return new Response(body, { headers: { ...headers, "Content-Type": "application/json" } });
