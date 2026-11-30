@@ -1,7 +1,15 @@
 import { latestSessionPageUrl, MAX_HOT_SESSIONS, probeSessionRevisions, type LatestSessionPage } from "./session-hot-contract";
-import { clearSessionViewCache, deleteSessionViewSnapshot, getSessionLatestSnapshot, sessionViewCacheEpoch, setSessionLatestSnapshot, watchSessionViewWrites } from "./session-view-cache";
+import { clearSessionViewCache, deleteSessionViewSnapshot, getSessionLatestSnapshot, sessionLatestSnapshotBudget, sessionViewCacheEpoch, setSessionLatestSnapshot, watchSessionViewWrites } from "./session-view-cache";
 
-type Visit = { sequence: number; count: number; retryAfter: number; failures: number; refused?: string };
+type Visit = {
+  sequence: number; count: number; retryAfter: number; failures: number; refused?: string;
+  pressure?: { revision: string; budget: number };
+};
+
+function isRefused(id: string, visit: Visit, revision: string): boolean {
+  return visit.refused === revision || (visit.pressure?.revision === revision
+    && sessionLatestSnapshotBudget(id) <= visit.pressure.budget);
+}
 
 /** One scheduler per page. Its leases are cache-write claims, not Agent leases. */
 export function createHotSessionScheduler() {
@@ -38,7 +46,7 @@ export function createHotSessionScheduler() {
     cancel(id);
     if (!visit) return;
     const previous = visits.get(id);
-    visits.set(id, { sequence: ++sequence, count: (previous?.count ?? 0) + 1, retryAfter: 0, failures: 0, refused: previous?.refused });
+    visits.set(id, { sequence: ++sequence, count: (previous?.count ?? 0) + 1, retryAfter: 0, failures: 0, refused: previous?.refused, pressure: previous?.pressure });
   };
 
   const pump = () => {
@@ -46,7 +54,7 @@ export function createHotSessionScheduler() {
       const [id, wanted] = queue.entries().next().value!;
       queue.delete(id);
       const visit = visits.get(id);
-      if (!visit || id === foreground || reads.has(id) || visit.refused === wanted) continue;
+      if (!visit || id === foreground || reads.has(id) || isRefused(id, visit, wanted)) continue;
       if (getSessionLatestSnapshot(id)?.diskRevision === wanted) continue;
       const read = new AbortController();
       reads.set(id, read);
@@ -65,11 +73,14 @@ export function createHotSessionScheduler() {
           if (!current()) return;
           if (page.sessionId !== id || !page.diskRevision) throw new Error("Unexpected session page");
           if (!page.context.messages.length) { visit.refused = page.diskRevision; return; }
-          if (!setSessionLatestSnapshot({
+          const result = setSessionLatestSnapshot({
             ...page.context, sessionId: id, revision: page.diskRevision, diskRevision: page.diskRevision,
             leafId: page.leafId, hasBranches: page.hasBranches, toolNames: page.toolNames,
             loadedEntryIds: page.context.entryIds, turnsBefore: page.context.turnsBefore ?? 0,
-          })) visit.refused = page.diskRevision;
+          });
+          if (result === "refused") visit.refused = page.diskRevision;
+          visit.pressure = result === "pressure"
+            ? { revision: page.diskRevision, budget: sessionLatestSnapshotBudget(id) } : undefined;
           visit.failures = 0;
           visit.retryAfter = 0;
         } catch {
@@ -106,7 +117,7 @@ export function createHotSessionScheduler() {
       for (const [id, visit] of candidates) {
         const token = revisions[id];
         if (foreground === id || reads.has(id) || visits.get(id) !== visit) continue;
-        if (token && visit.refused !== token && getSessionLatestSnapshot(id)?.diskRevision !== token) queue.set(id, token);
+        if (token && !isRefused(id, visit, token) && getSessionLatestSnapshot(id)?.diskRevision !== token) queue.set(id, token);
         else queue.delete(id);
       }
       pump();

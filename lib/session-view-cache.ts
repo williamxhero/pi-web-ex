@@ -11,6 +11,7 @@
 //   active leaf, pagination cursor, summary tree, and display stats. Never
 //   streaming state, queued messages, run state, or SSE objects.
 
+import { getTurnAnchors } from "./message-display";
 import type { AgentMessage } from "./types";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
@@ -165,12 +166,54 @@ export function setSessionViewSnapshot(snapshot: SnapshotInput): boolean {
 	return storeEntry(view.sessionId, { view });
 }
 
+function latestBudget(view?: SessionViewSnapshot): number {
+	return MAX_HOT_SESSION_BYTES - (view?.historyView ? snapshotBytes(view) : 0);
+}
+
+export function sessionLatestSnapshotBudget(sessionId: string): number {
+	return latestBudget(cache().get(sessionId)?.view);
+}
+
 /** Refresh the bounded default page without changing a reader's branch or anchor. */
-export function setSessionLatestSnapshot(snapshot: SnapshotInput): boolean {
-	if (!snapshot.sessionId || !snapshot.diskRevision || snapshot.revision !== snapshot.diskRevision || snapshot.historyView) return false;
+export function setSessionLatestSnapshot(snapshot: SnapshotInput): "stored" | "refused" | "pressure" {
+	if (!snapshot.sessionId || !snapshot.diskRevision || snapshot.revision !== snapshot.diskRevision || snapshot.historyView) return "refused";
 	const latest: SessionViewSnapshot = { ...snapshot, savedAt: Date.now() };
 	const view = cache().get(snapshot.sessionId)?.view;
-	return storeEntry(snapshot.sessionId, view?.historyView ? { view, latest } : { view: latest });
+	const budget = latestBudget(view);
+	const bytes = snapshotBytes(latest);
+	// Only trim an independently admissible latest page. A failed refresh
+	// must leave both the pinned view and any prior latest untouched.
+	if (bytes > MAX_HOT_SESSION_BYTES) return "refused";
+	if (!view?.historyView) return storeEntry(snapshot.sessionId, { view: latest }) ? "stored" : "refused";
+	const fitted = bytes <= budget ? latest : fitLatestSuffix(latest, budget);
+	return fitted && storeEntry(snapshot.sessionId, { view, latest: fitted }) ? "stored" : "pressure";
+}
+
+function fitLatestSuffix(latest: SessionViewSnapshot, budget: number): SessionViewSnapshot | null {
+	const { messages, entryIds } = latest;
+	if (messages.length !== entryIds.length || entryIds.some((id) => !id)) return null;
+	const count = (page: AgentMessage[]) => getTurnAnchors(page).filter(Boolean).length;
+	// Preserve the server's branch-wide turn count, including any leading
+	// extension anchor that was already counted in turnsBefore.
+	const totalTurns = count(messages);
+	const encoder = new TextEncoder();
+	const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+	let payload = 0;
+	let best: SessionViewSnapshot | null = null;
+	for (let i = messages.length - 1; i > 0; i--) {
+		// The three arrays grow monotonically. Account for UTF-8 bodies,
+		// both copies of the ID, and the commas inside each array.
+		payload += jsonBytes(messages[i]) + 2 * jsonBytes(entryIds[i]) + (i === messages.length - 1 ? 0 : 3);
+		if (payload >= budget) break;
+		const suffix = messages.slice(i);
+		const metadata = { ...latest, messages: [], entryIds: [], loadedEntryIds: [],
+			oldestEntryId: entryIds[i], hasMore: true, turnsBefore: latest.turnsBefore + totalTurns - count(suffix) };
+		if (payload + jsonBytes(metadata) <= budget) {
+			const ids = entryIds.slice(i);
+			best = { ...metadata, messages: suffix, entryIds: ids, loadedEntryIds: ids };
+		}
+	}
+	return best;
 }
 
 /** A reader returning to the tail no longer needs the saved anchor page. */
