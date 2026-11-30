@@ -1,5 +1,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
+// Mirrors the SDK's unexported DEFAULT_THINKING_LEVEL (core/defaults).
+export const SDK_DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
+
 // pi-ai's MODEL_THINKING_LEVELS, spelled out so client code can use it
 // without loading pi's schema module; thinking-levels.test.mjs keeps the two equal.
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

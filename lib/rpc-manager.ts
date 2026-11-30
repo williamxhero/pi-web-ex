@@ -12,9 +12,7 @@ import { invalidateModelsCache } from "./models-cache";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
-import { deferredProviderModels, findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
-import { deferredGlobalDefaultModels, trackGlobalProviderRegistrations } from "./global-provider-registrations";
-import { resolveGlobalModelDefaults } from "./global-model-defaults";
+import { findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
 import { isBlockingExtensionUiRequest } from "./extension-ui-queue";
 import {
   createProjectCommandBashExtension,
@@ -86,7 +84,7 @@ import {
   readSessionToolSelection,
   validateSessionToolSelection,
 } from "./session-tool-selection";
-import { isThinkingLevel } from "./thinking-levels";
+import { isThinkingLevel, SDK_DEFAULT_THINKING_LEVEL } from "./thinking-levels";
 
 // ============================================================================
 // Types
@@ -314,8 +312,6 @@ export interface RpcSessionStartOptions {
 }
 
 const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
-// The SDK's DEFAULT_THINKING_LEVEL (dist/core/defaults.js), which it does not export.
-const SDK_DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
 const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
 
@@ -3837,7 +3833,6 @@ export async function startRpcSession(
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
     ];
-    const globalRegistrations = trackGlobalProviderRegistrations();
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -3880,14 +3875,12 @@ export async function startRpcSession(
                 isBuiltInSubagentsEnabled,
               ),
             ],
-            extensionsOverride: (base) => {
-              const extensions = preferUserPowerShellExtension(preferUserBashExtension(preferPiWebSubagentExtension(base)));
-              return isSideChat ? extensions : globalRegistrations.capture(extensions);
-            },
+            extensionsOverride: (base) => preferUserPowerShellExtension(
+              preferUserBashExtension(preferPiWebSubagentExtension(base)),
+            ),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
-    globalRegistrations.remember(services);
     if (subagentResources?.codemode
       && !services.resourceLoader.getExtensions().extensions.some((extension) => extension.tools.has("codemode"))) {
       throw new Error("Code mode is unavailable: builtin:codemode was not registered");
@@ -3925,30 +3918,6 @@ export async function startRpcSession(
     const restoredModel = savedModel
       ? services.modelRuntime.getModel(savedModel.provider, savedModel.modelId)
       : undefined;
-    // Do not inherit a different project's last observation for an installation
-    // default. Keep the existing chat catalog for project defaults, explicit
-    // choices and resumed/derived sessions.
-    const projectSettings = services.settingsManager.getProjectSettings();
-    const globalDeferred = !sessionFile && !chatOnly && !initialModel && defaultModel
-      && projectSettings.defaultProvider === undefined && projectSettings.defaultModel === undefined
-      && !services.modelRuntime.getProvider(defaultModel.provider)
-      ? await deferredGlobalDefaultModels(services, defaultModel.provider).catch(() => [])
-      : undefined;
-    let deferredChoices = globalDeferred && defaultModel
-      ? [...deferredProviderModels(services.modelRuntime).filter((m) => m.provider !== defaultModel.provider), ...globalDeferred]
-      : undefined;
-    // A replay checks the entrypoint, not its imports. A fresh installation
-    // load can disprove that one saved target, but an empty/failed lookup
-    // cannot: the provider may only register at session_start.
-    if (!isSideChat && !subagentResources && !hasExistingMessages && defaultModel
-      && globalDeferred?.some((m) => m.id === defaultModel.modelId)) {
-      const { provider, modelId } = defaultModel;
-      const current = await resolveGlobalModelDefaults(provider).catch(() => undefined);
-      const ids = current?.availableModelIds;
-      if (ids?.length && !ids.includes(modelId)) {
-        deferredChoices = deferredChoices?.filter((m) => m.provider !== provider || m.id !== modelId);
-      }
-    }
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultModel ? { defaultModel } : {}),
@@ -3969,7 +3938,7 @@ export async function startRpcSession(
     const deferredStartup = !hasExistingMessages && !chatOnly && (deferredInitialModel || (!effectiveInitialModel && !startsOnDefault))
       ? await findDeferredStartupModel(services.modelRuntime, enabledModels, deferredInitialModel
         ? { requestedModel: { provider: deferredInitialModel.provider, modelId: deferredInitialModel.id } }
-        : defaultModel ? { defaultModel } : {}, deferredChoices)
+        : defaultModel ? { defaultModel } : {})
       : undefined;
     const deferredModel = hasExistingMessages
       ? savedModel && !restoredModel

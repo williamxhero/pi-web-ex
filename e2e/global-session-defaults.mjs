@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -387,17 +387,28 @@ await withAcceptanceCleanup(async () => {
   await expect(thinkingSelect(group)).toHaveValue('off');
   mark('PASS chat star writes shared preference; actual page refresh still shows it');
 
-  // Make SettingsManager reject a real edit; no interception of PUT or GET.
+  // The settings remain valid and readable, but the OS rejects the SDK write.
   const saved = await readFile(settings, 'utf8');
-  await writeFile(settings, '{');
-  await save(hand, modelSelect(group), modelValue('alpha', 'deep'), 500);
-  await expect(group.getByRole('alert')).toContainText('Could not save');
-  await expect(modelSelect(group)).toHaveValue(modelValue('beta', 'plain'));
-  assert.equal(await readFile(settings, 'utf8'), '{');
-  await writeFile(settings, saved);
-  await group.getByRole('button', { name: 'Retry save' }).click();
+  const savedThinking = (await disk()).defaultThinkingLevel;
+  if (process.getuid?.() === 0) {
+    mark('SKIP read-only settings write check (running as root)');
+    await save(hand, modelSelect(group), modelValue('alpha', 'deep'));
+  } else {
+    await chmod(settings, 0o444);
+    try {
+      await save(hand, modelSelect(group), modelValue('alpha', 'deep'), 500);
+      await expect(group.getByRole('alert')).toContainText('Could not save');
+      await expect(modelSelect(group)).toHaveValue(modelValue('beta', 'plain'));
+      assert.equal(await readFile(settings, 'utf8'), saved);
+    } finally {
+      await chmod(settings, 0o600);
+    }
+    await group.getByRole('button', { name: 'Retry save' }).click();
+    mark('PASS OS write denial preserves both fields; same model edit succeeds on retry');
+  }
   await expect(modelSelect(group)).toHaveValue(modelValue('alpha', 'deep'));
   assert.equal((await disk()).defaultProvider, 'alpha');
+  assert.equal((await disk()).defaultThinkingLevel, savedThinking);
   const beforeInvalid = await readFile(settings, 'utf8');
   await closeSettings(hand);
   await writeFile(models, '{');
@@ -420,7 +431,7 @@ await withAcceptanceCleanup(async () => {
   const fallback = await api('/api/agent/new', { cwd: neutral, type: 'ensure_session' });
   assert.deepEqual([fallback.model.provider, fallback.model.modelId, fallback.thinkingLevel], ['beta', 'plain', 'off']);
   assert.equal(await readFile(settings, 'utf8'), beforeInvalid);
-  mark('PASS real write failure, retry, load error, empty choices, and invalid saved model never backfilled');
+  mark('PASS load error differs from empty choices; an invalid saved model is never backfilled');
   await closeSettings(hand);
   await writeJson(models, { providers });
   const restoredPage = await context.newPage();
@@ -445,7 +456,8 @@ await withAcceptanceCleanup(async () => {
     const failed = await error.isVisible();
     const disabled = await modelSelect(extensionGroup).isDisabled();
     const rendered = await extensionGroup.textContent();
-    await writeFile(dependency, 'export function validate() {}');
+    // The shared SDK catalog does not force a reload of imported modules.
+    await rm(broken, { force: true });
     if (failed) {
       await extensionGroup.getByRole('button', { name: 'Reload defaults' }).click();
       await expect(modelSelect(extensionGroup)).toHaveValue(modelValue('alpha', 'deep'));
@@ -454,11 +466,14 @@ await withAcceptanceCleanup(async () => {
     observed.push({ kind, failed, disabled, hidesErrorDetail: !rendered.includes(failure) });
   }
   assert.deepEqual(observed, ['import', 'factory'].map((kind) => ({ kind, failed: true, disabled: true, hidesErrorDetail: true })));
-  mark('PASS real extension import/factory errors render a safe retry and recover in the same browser');
+  mark('PASS extension errors render a safe retry and recover after removing the broken entrypoint');
   await context.close();
 }, async () => {
-  const results = await Promise.allSettled([
+  // Disconnect browser streams before stopping the isolated Next tree.
+  const [browserResult] = await Promise.allSettled([
     closeOwnedBrowser(browser).then(() => mark('cleanup: browser closed')),
+  ]);
+  const results = await Promise.allSettled([
     (async () => {
       if (process.platform === 'win32') await stopOwnedTree(server, nextLog);
       else if (server?.exitCode === null && server.signalCode === null) {
@@ -471,7 +486,7 @@ await withAcceptanceCleanup(async () => {
     })(),
     modelServer.listening ? closeHttp(modelServer).then(() => mark('cleanup: provider listener closed')) : Promise.resolve(),
   ]);
-  const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+  const errors = [browserResult, ...results].filter((result) => result.status === 'rejected').map((result) => result.reason);
   await Promise.all([nextLog, events].map((stream) => new Promise((done) => stream.end(done))));
   if (errors.length) throw new AggregateError(errors, 'Proof cleanup failed');
 });

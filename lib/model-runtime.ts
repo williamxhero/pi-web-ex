@@ -6,7 +6,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { extensionOrigin, trackGlobalProviderRegistrations } from "./global-provider-registrations";
+import { statSync } from "node:fs";
 import { rememberProviderModels } from "./deferred-provider-models";
 import { serializeByKey } from "./key-serializer";
 import { llamaCppExtension } from "./pi-sdk-internals";
@@ -31,14 +31,12 @@ export async function createModelRuntimeWithExtensions(): Promise<ModelRuntime> 
 }
 
 async function createInstallationModelRuntime(agentDir: string, settingsManager: SettingsManager) {
-  const registrations = trackGlobalProviderRegistrations();
   const services = await createAgentSessionServices({
     cwd: agentDir,
     agentDir,
     settingsManager,
-    resourceLoaderOptions: { extensionFactories: [llamaCppExtension], extensionsOverride: registrations.capture },
+    resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
   });
-  registrations.remember(services);
   await rememberProviderModels(services.modelRuntime);
   // The SDK keeps import/factory errors on the loader, separately from
   // diagnostics emitted while applying pending model registrations.
@@ -52,13 +50,9 @@ async function createInstallationModelRuntime(agentDir: string, settingsManager:
   return { runtime: services.modelRuntime, extensionErrors, registrationErrors };
 }
 
-/** Preserve the Web runtime refresh that General used before candidate isolation. */
-export async function refreshGlobalModelRuntime() {
-  const agentDir = getAgentDir();
-  const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
-  const loadError = settingsManager.drainErrors().find((entry) => entry.scope === "global");
-  if (loadError) throw loadError.error;
-  await refreshSharedModelRuntime(agentDir, settingsManager, true);
+/** Use the shared installation model list, but do not validate a save against a partial list. */
+export async function getGlobalModelRuntime(settingsManager: SettingsManager) {
+  return refreshSharedModelRuntime(getAgentDir(), settingsManager, true);
 }
 
 /**
@@ -126,8 +120,8 @@ async function resolveInstallationExtensions(agentDir: string, settingsManager: 
   const paths = extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
   const enabled = paths.flatMap((path) => {
     if (path.startsWith("builtin:")) return [];
-    const origin = extensionOrigin(path);
-    return origin ? [origin] : [];
+    const stat = statSync(path, { throwIfNoEntry: false });
+    return stat?.isFile() ? [[stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]] : [];
   });
   return JSON.stringify([paths, enabled]);
 }
@@ -150,6 +144,11 @@ async function refreshSharedModelRuntime(agentDir: string, settingsManager: Sett
   // awaits each one with no timeout) would otherwise hold every later call,
   // even after invalidation.
   const build = await entry.build;
+  if (checkExtensions) {
+    const settingsError = settingsManager.drainErrors().find(({ scope }) => scope === "global");
+    if (settingsError) throw settingsError.error;
+    if (build.extensionErrors || build.registrationErrors) throw new Error("Incomplete installation model list");
+  }
   // One refresh at a time, each started after its caller asked. When two
   // overlap, the SDK keeps only the later availability pass, and the earlier
   // caller returned the auth status from before both: a key saved a moment

@@ -1,24 +1,17 @@
-import { spawn } from "node:child_process";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { setTimeout as wait } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { errorCode } from "./errors";
-import { refreshGlobalModelRuntime } from "./model-runtime";
+import { getGlobalModelRuntime } from "./model-runtime";
+import { listSelectorModels, resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import type { ModelsData } from "./models-cache";
+import { resolveSdkStartupFallback } from "./pi-sdk-internals";
+import { SDK_DEFAULT_THINKING_LEVEL } from "./thinking-levels";
 
 export const GLOBAL_MODEL_CONFIGURATION_ERROR = "Could not load the global model configuration";
-const WORKER_DEADLINE_MS = 15_000;
 
-interface GlobalModelDefaults {
-  candidates: ModelsData;
-  startupThinkingLevels: string[];
-  availableModelIds?: string[];
-}
-
-type WorkerResult = GlobalModelDefaults | { failure: "locked" | "config" | "load" };
-
-/** The SDK waits synchronously for its file lock. Yield before retrying so an
- * async lock holder (e.g. General's built-in tools read) can finish releasing it. */
+/** The SDK waits synchronously for its file lock. Yield before retrying so
+ * another settings action in the same process can release it. */
 export async function retryLockedSettings<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -30,81 +23,47 @@ export async function retryLockedSettings<T>(operation: () => Promise<T>): Promi
   }
 }
 
-function candidateWorkerPath(): string {
-  // Installed and direct Next launches get an absolute package path. Only
-  // direct source imports (route unit tests) need the module-relative path.
-  const packageDir = process.env.PI_WEB_PACKAGE_DIR;
-  if (packageDir && isAbsolute(packageDir)) return join(packageDir, "bin", "global-model-candidate-worker.mjs");
-  if (process.env.NODE_ENV === "production") throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
-  return fileURLToPath(new URL("../bin/global-model-candidate-worker.mjs", import.meta.url));
-}
-
-function sourceTestPreloads(): string[] {
-  if (!process.argv[1]?.endsWith(".test.mjs")) return [];
-  // Retain test SDK overlays, but never inherit --test, --inspect or other
-  // host runtime flags (including Next's debugging flags).
-  const args: string[] = [];
-  for (let i = 0; i < process.execArgv.length; i++) {
-    const arg = process.execArgv[i];
-    const preload = arg.startsWith("--require=") ? arg.slice("--require=".length)
-      : arg === "--require" || arg === "-r" ? process.execArgv[++i] : undefined;
-    if (preload) args.push("--require", preload.startsWith(".") ? resolve(preload) : preload);
-  }
-  return args;
-}
-
-export async function loadGlobalModelDefaults(): Promise<GlobalModelDefaults> {
+/** Read and validate against the same installation list, never a chat's catalog. */
+export async function loadGlobalModelDefaults() {
   try {
-    // Preserve the host refresh/cache/replay lifecycle and its ordering for General.
-    await refreshGlobalModelRuntime();
-    return await resolveGlobalModelDefaults();
-  } catch (error) {
-    if (errorCode(error) === "ELOCKED") throw error;
-    throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
-  }
-}
+    const agentDir = getAgentDir();
+    const settings = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+    const loadError = settings.drainErrors().find(({ scope }) => scope === "global");
+    if (loadError) throw loadError.error;
+    const runtime = await getGlobalModelRuntime(settings);
+    if (runtime.getError()) throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
 
-/** Resolve installation candidates without refreshing the Web/session host. */
-export async function resolveGlobalModelDefaults(availabilityProvider?: string): Promise<GlobalModelDefaults> {
-  try {
-    const workerPath = candidateWorkerPath();
-    const result = await new Promise<WorkerResult>((resolve) => {
-      // Keep the inherited installation/auth environment for SDK discovery,
-      // not host flags such as an inspector from NODE_OPTIONS.
-      const env = { ...process.env };
-      delete env.NODE_OPTIONS;
-      const child = spawn(process.execPath, [...sourceTestPreloads(), workerPath, ...(availabilityProvider ? [availabilityProvider] : [])], {
-        cwd: dirname(workerPath),
-        env,
-        shell: false,
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        windowsHide: true,
-      });
-      let reply: WorkerResult | undefined;
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        resolve({ failure: "load" });
-      }, WORKER_DEADLINE_MS);
-      child.on("message", (message: { type?: string; result?: WorkerResult } | null) => {
-        if (message?.type === "global-model-candidates") reply = message.result;
-      });
-      child.once("error", () => {
-        clearTimeout(timer);
-        child.kill("SIGKILL");
-        resolve({ failure: "load" });
-      });
-      child.once("close", (code) => {
-        clearTimeout(timer);
-        resolve((code === 0 && reply) || { failure: "load" });
-      });
-    });
-    if (!("failure" in result)) return result;
-    if (result.failure === "locked") {
-      throw Object.assign(new Error(GLOBAL_MODEL_CONFIGURATION_ERROR), { code: "ELOCKED" });
-    }
-    throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+    const scope = await resolveVisibleModels(runtime, settings.getEnabledModels());
+    const provider = settings.getDefaultProvider();
+    const modelId = settings.getDefaultModel();
+    const savedDefaultModel = provider && modelId ? { provider, modelId } : null;
+    const savedDefaultThinkingLevel = settings.getDefaultThinkingLevel() ?? null;
+    const initial = selectInitialModelScope(scope, { defaultModel: savedDefaultModel ?? undefined });
+    const fallback = initial.model ? undefined : await resolveSdkStartupFallback(runtime);
+    const model = initial.model ?? fallback?.model;
+    const level = initial.thinkingLevel
+      ?? (model ? settings.getModelThinkingLevel(model.provider, model.id) : undefined)
+      ?? savedDefaultThinkingLevel
+      ?? fallback?.thinkingLevel
+      ?? SDK_DEFAULT_THINKING_LEVEL;
+    const providerNames = new Map(runtime.getProviders().map(({ id, name }) => [id, name.trim() || id]));
+    const modelList = listSelectorModels(scope, providerNames);
+    const candidates: ModelsData = {
+      modelList,
+      models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
+      defaultModel: model ? { provider: model.provider, modelId: model.id } : null,
+      defaultThinkingLevel: model ? clampThinkingLevel(model, level) : null,
+      savedDefaultModel,
+      savedDefaultThinkingLevel,
+      thinkingLevels: Object.fromEntries(scope.visible.map((m) => [`${m.provider}:${m.id}`, getSupportedThinkingLevels(m)])),
+      thinkingLevelMaps: Object.fromEntries(scope.visible.flatMap((m) => m.thinkingLevelMap
+        ? [[`${m.provider}:${m.id}`, m.thinkingLevelMap]] : [])),
+      thinkingLevelPins: scope.thinkingLevelPins,
+      ...(scope.warnings.length ? { modelScopeWarnings: scope.warnings } : {}),
+      isScoped: scope.scopedModels.length > 0,
+    };
+    return { candidates, startupThinkingLevels: model ? getSupportedThinkingLevels(model) : [] };
   } catch (error) {
-    // Never return path/import/registration details from a failed worker launch.
     if (errorCode(error) === "ELOCKED") throw error;
     throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
   }

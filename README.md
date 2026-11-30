@@ -23,6 +23,7 @@ npm run dev
 
 | 功能 | 使用方式 |
 | --- | --- |
+| 全局默认新会话 | 在「设置 › 常规」选默认模型和思考级别。保存后不必重启；未手动选择、也没有项目覆盖的普通新会话会用新默认值，已有会话不变。 |
 | 复制 Session ID | 在侧栏打开会话的 `⋯` 菜单，选择「复制 Session ID」，即可把 `session={ID}` 形式的会话 ID 复制到剪贴板。 |
 | 自动续跑开关 | 加载 [loop-to-done 扩展](https://github.com/williamxhero/pi-extension/blob/main/extensions/loop-to-done/README.md)后，在顶部「系统」「工具」右侧点击「自动续跑」即可开启当前会话的续跑，再点一次关闭。关闭不会打断正在生成的回复。 |
 | 插件设置 | 打开「设置 › 插件」选中插件，直接在详情页改它的配置：开关、滑块、输入框、下拉，可存到全局或本项目的 `.pi`。界面由插件的描述文件决定（插件自带 `pi.config.json`、`~/.pi/agent/plugin-configs/`、或本库自带的 [`plugin-configs/`](plugin-configs)），见 [格式说明](docs/plugin-config.md)。包与散装扩展同一套机制；本库已带 pi-image-slim、pi-condense、visual-explainer、loop-to-done 四份描述；项目没覆盖的键会显示全局的值并标「继承全局」。 |

@@ -70,14 +70,14 @@ export function providerDisplayNames(runtime: ModelRuntime): Map<string, string>
 }
 
 /** The runtime as a model listing should see it: its own available models plus deferred ones. */
-export function withDeferredProviderModels(runtime: ModelRuntime, deferred?: readonly RuntimeModel[]): ModelRuntime {
+export function withDeferredProviderModels(runtime: ModelRuntime): ModelRuntime {
   return new Proxy(runtime, {
     get(target, property, receiver) {
       if (property === "getAvailable") {
         return async (...args: Parameters<ModelRuntime["getAvailable"]>) => {
           const [providerId] = args;
-          const extra = deferred ?? deferredProviderModels(target);
-          return [...await target.getAvailable(...args), ...(providerId ? extra.filter((model) => model.provider === providerId) : extra)];
+          const deferred = deferredProviderModels(target).filter((model) => !providerId || model.provider === providerId);
+          return [...await target.getAvailable(...args), ...deferred];
         };
       }
       const value = Reflect.get(target, property, receiver);
@@ -87,10 +87,8 @@ export function withDeferredProviderModels(runtime: ModelRuntime, deferred?: rea
 }
 
 /** A remembered model whose provider this runtime has not registered yet. */
-export function findDeferredModel(
-  runtime: ModelRuntime, provider: string, modelId: string, deferred = deferredProviderModels(runtime),
-): RuntimeModel | undefined {
-  return deferred.find((model) => model.provider === provider && model.id === modelId);
+export function findDeferredModel(runtime: ModelRuntime, provider: string, modelId: string): RuntimeModel | undefined {
+  return deferredProviderModels(runtime).find((model) => model.provider === provider && model.id === modelId);
 }
 
 /**
@@ -105,17 +103,15 @@ export async function findDeferredStartupModel(
   runtime: ModelRuntime,
   enabledModels: string[] | undefined,
   options: Omit<InitialModelScopeOptions, "thinkingLevel">,
-  deferred = deferredProviderModels(runtime),
 ): Promise<{ model: RuntimeModel; thinkingLevelPin?: ThinkingLevel } | undefined> {
-  if (deferred.length === 0) return undefined;
+  if (deferredProviderModels(runtime).length === 0) return undefined;
   let selected: ReturnType<typeof selectInitialModelScope>;
   try {
-    selected = selectInitialModelScope(await resolveVisibleModels(withDeferredProviderModels(runtime, deferred), enabledModels), options);
+    selected = selectInitialModelScope(await resolveVisibleModels(withDeferredProviderModels(runtime), enabledModels), options);
   } catch {
     // A requested model out of scope.
     return undefined;
   }
-  const ref = selected.model;
-  const model = ref && findDeferredModel(runtime, ref.provider, ref.id, deferred);
+  const model = selected.model && findDeferredModel(runtime, selected.model.provider, selected.model.id);
   return model ? { model, ...(selected.thinkingLevel ? { thinkingLevelPin: selected.thinkingLevel } : {}) } : undefined;
 }

@@ -127,13 +127,6 @@ const plain = { asecond: provider("second") };
 const thinking = { ...provider("deep"), models: [{ id: "deep", name: "Reasoning", reasoning: true }] };
 const modelRef = (provider, modelId) => ({ provider, modelId });
 
-const observeStartup = (key) => `pi.on("session_start", (_e, ctx) => {
-      const model = ctx.model;
-      const observations = globalThis[Symbol.for(${json(key)})];
-      observations?.push(model ? { provider: model.provider, modelId: model.id } : null);
-      return register();
-    })`;
-
 async function readStartedSession(cwd) {
   const { POST: newSession } = await jiti.import("../../agent/new/route.ts");
   const { getRpcSession } = await jiti.import("../../../lib/rpc-manager.ts");
@@ -160,7 +153,7 @@ async function withExtension(name, source, run) {
   try { await run(path); } finally { await rm(path, { force: true }); }
 }
 
-test("general uses a deferred global model after a project listing warmed its installation extension", async () => {
+test("General uses the live installation model, not another project’s registration of the same provider", async () => {
   await writeFile(settingsFile, json({}));
   await writeFile(modelsFile, json({ providers: plain }));
   const project = join(work, "deferred-neutral");
@@ -171,71 +164,36 @@ test("general uses a deferred global model after a project listing warmed its in
   allowFileRoot(project);
   allowFileRoot(collision);
   const config = { ...thinking, apiKey: "$PI_WEB_DEFERRED_KEY", models: [{ ...thinking.models[0], input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 200 }] };
-  await withExtension("deferring", `export default pi => {
-    const key = Symbol.for("test:global-deferring");
-    const register = () => pi.registerProvider("deferred", ${json(config)});
-    if (globalThis[key]) ${observeStartup("test:global-deferring-startup")};
-    else { globalThis[key] = true; register(); }
-  };`, async (path) => {
-    const observer = Symbol.for("test:global-deferring-startup");
-    const sessionStart = globalThis[observer] = [];
-    process.env.PI_WEB_DEFERRED_KEY = "fixture-only";
-    try {
-      const projectListing = await (await GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(project)}`))).json();
-      assert.ok(projectListing.modelList.some((m) => m.provider === "deferred"), "first factory registration is real and available");
-      assert.ok((await globalRead()).modelList.some((m) => m.provider === "deferred" && m.id === "deep"), "global GET must include the available model the session can start on");
-      assert.equal((await save(modelRef("deferred", "deep"))).status, 200);
-      assert.equal((await save({ thinkingLevel: "high" })).status, 200);
-      const readback = await globalRead();
-      assert.deepEqual(readback.defaultModel, modelRef("deferred", "deep"));
-      assert.equal(readback.defaultThinkingLevel, "high");
-      // Warm a *different* registration of the same provider ID after the
-      // installation one. The global probe must not use the last project result.
-      await writeFile(join(collisionExtensions, "provider.ts"), `export default pi => pi.registerProvider("deferred", ${json({ ...config, models: [{ ...config.models[0], id: "collision" }] })});`);
+  process.env.PI_WEB_DEFERRED_KEY = "fixture-only";
+  try {
+    await withExtension("installation-provider", `export default pi => pi.registerProvider("shared", ${json(config)});`, async () => {
+      await writeFile(join(collisionExtensions, "provider.ts"), `export default pi => pi.registerProvider("shared", ${json(provider("project-model"))});`);
       assert.equal((await trust(new Request("http://localhost/api/project-trust", {
         method: "POST", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" }, body: json({ cwd: collision }),
       }))).status, 200);
-      const collisionListing = await (await GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(collision)}`))).json();
-      assert.ok(collisionListing.modelList.some((m) => m.provider === "deferred" && m.id === "collision"));
-      assert.deepEqual((await globalRead()).modelList.filter((m) => m.provider === "deferred").map((m) => m.id), ["deep"]);
-      assert.equal((await save(modelRef("deferred", "collision"))).status, 404);
-
-      // The collision was intentionally warmed above; a new session's own
-      // extension, not the General probe, supplies the actual chat model.
-      const getState = await readStartedSession(project);
-      console.log("B5 warmed session_start", json(sessionStart));
-      console.log("B5 warmed get_state", json(getState));
-      assert.equal(sessionStart.length, 1);
-      assert.deepEqual(getState, { model: modelRef("deferred", "deep"), thinkingLevel: "high" });
-
+      const listing = await (await GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(collision)}`))).json();
+      assert.ok(listing.modelList.some((m) => m.provider === "shared" && m.id === "project-model"));
+      assert.deepEqual((await globalRead()).modelList.filter((m) => m.provider === "shared").map((m) => m.id), ["deep"]);
+      assert.equal((await save(modelRef("shared", "project-model"))).status, 404);
+      assert.equal((await save(modelRef("shared", "deep"))).status, 200);
+      assert.equal((await save({ thinkingLevel: "high" })).status, 200);
+      assert.deepEqual(await readStartedSession(project), { model: modelRef("shared", "deep"), thinkingLevel: "high" });
       delete process.env.PI_WEB_DEFERRED_KEY;
-      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "stale auth must not make a deferred model selectable");
-      assert.equal((await save(modelRef("deferred", "deep"))).status, 404);
-      const authFile = join(agent, "auth.json");
-      await writeFile(authFile, json({ deferred: { type: "api_key", key: "isolated-stored-key" } }));
-      try {
-        assert.ok((await globalRead()).modelList.some((m) => m.provider === "deferred"), "the next read uses fresh stored auth");
-      } finally { await rm(authFile, { force: true }); }
-      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "removing stored auth takes effect on the next read");
+      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "shared"));
+      assert.equal((await save(modelRef("shared", "deep"))).status, 404);
       process.env.PI_WEB_DEFERRED_KEY = "fixture-only";
-      assert.ok((await globalRead()).modelList.some((m) => m.provider === "deferred"), "restored credentials apply without restarting");
+      assert.equal((await globalRead()).defaultModel.modelId, "deep");
 
-      const globalSettings = await savedSettings();
-      await writeFile(settingsFile, json({ ...globalSettings, extensions: ["-extensions/deferring.ts"] }));
-      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "a disabled extension must not resurrect its provider");
-      await writeFile(settingsFile, json(globalSettings));
-      assert.ok((await globalRead()).modelList.some((m) => m.provider === "deferred"));
-      await writeFile(path, `export default pi => pi.registerProvider("deferred", ${json({ ...config, models: [{ ...config.models[0], id: "replacement" }] })});`);
-      const choices = (await globalRead()).modelList.filter((m) => m.provider === "deferred");
-      assert.deepEqual(choices.map((m) => m.id), ["replacement"], "a new registration at the same path replaces stale models");
-      await rm(path);
-      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "deferred"), "a withdrawn extension must not resurrect its provider");
-    } finally {
-      delete process.env.PI_WEB_DEFERRED_KEY;
-      delete globalThis[observer];
-      delete globalThis[Symbol.for("test:global-deferring")];
-    }
-  });
+      const saved = await savedSettings();
+      await writeFile(settingsFile, json({ ...saved, extensions: ["-extensions/installation-provider.ts"] }));
+      assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "shared"));
+      await writeFile(settingsFile, json(saved));
+      assert.ok((await globalRead()).modelList.some((m) => m.provider === "shared" && m.id === "deep"));
+    });
+    assert.ok(!(await globalRead()).modelList.some((m) => m.provider === "shared"));
+  } finally {
+    delete process.env.PI_WEB_DEFERRED_KEY;
+  }
 });
 
 test("a global thinking PUT revalidates after an overlapping chat star changes the startup model", async () => {
@@ -371,12 +329,11 @@ test("a user extension initialized in a project cannot lend its model registrati
       assert.ok(!json([candidates, actual, await write.clone().text()]).includes("fixture-private-key-not-for-response"));
       assert.deepEqual({
         modelError: candidates.modelError,
-        installationCandidate: candidates.modelList.some((m) => m.provider === "cwd-sensitive" && m.id === "installation-model"),
         projectCandidate: candidates.modelList.some((m) => m.provider === "cwd-sensitive" && m.id === "project-model"),
         write: write.status,
         saved: modelRef(saved.defaultProvider, saved.defaultModel),
         started: actual.model,
-      }, { modelError: undefined, installationCandidate: true, projectCandidate: false, write: 404, saved: modelRef("asecond", "second"), started: modelRef("asecond", "second") });
+      }, { modelError: undefined, projectCandidate: false, write: 404, saved: modelRef("asecond", "second"), started: modelRef("asecond", "second") });
     } finally { delete globalThis[key]; }
   });
 });
@@ -391,11 +348,12 @@ for (const kind of ["import", "factory"]) {
     await writeFile(settingsFile, json({}));
     await writeFile(modelsFile, json({ providers: plain }));
     const check = kind === "import" ? "check(); export default () => {};" : "export default () => check();";
-    await withExtension(`broken-${kind}`, `import { check } from ${json(dependency.replaceAll("\\", "/"))}; ${check}`, async () => {
+    await withExtension(`broken-${kind}`, `import { check } from ${json(dependency.replaceAll("\\", "/"))}; ${check}`, async (path) => {
       const broken = await globalRead();
       const rejected = await save(modelRef("asecond", "second"));
       const stored = await savedSettings();
-      await writeFile(dependency, "export const check = () => {};");
+      // The shared list follows the SDK catalog, not an extension hot reload.
+      await rm(path);
       const repaired = await globalRead();
       const accepted = await save(modelRef("asecond", "second"));
       assert.ok(!json([broken, await rejected.clone().text()]).includes(marker));
@@ -406,6 +364,20 @@ for (const kind of ["import", "factory"]) {
     });
   });
 }
+
+test("General and an ordinary new session agree on the effective thinking level when none is saved", async () => {
+  const before = json({ defaultProvider: "reasoning", defaultModel: "deep" });
+  await writeFile(settingsFile, before);
+  await writeFile(modelsFile, json({ providers: { reasoning: thinking } }));
+  const project = join(work, "unset-thinking");
+  await mkdir(project);
+  allowFileRoot(project);
+  const started = await readStartedSession(project);
+  const defaults = await globalRead();
+  assert.deepEqual(started, { model: modelRef("reasoning", "deep"), thinkingLevel: "medium" });
+  assert.deepEqual([defaults.defaultModel, defaults.defaultThinkingLevel, defaults.savedDefaultThinkingLevel], [started.model, started.thinkingLevel, null]);
+  assert.equal(await readFile(settingsFile, "utf8"), before);
+});
 
 test("a new session uses a project model-specific thinking level without a scope pin", async () => {
   await writeFile(settingsFile, json({ defaultProvider: "reasoning", defaultModel: "deep", defaultThinkingLevel: "high" }));
@@ -431,59 +403,21 @@ test("a new session uses a project model-specific thinking level without a scope
   }
 });
 
-test("a changed extension dependency replaces deferred choices and real startup, including fallback and recovery", async () => {
-  await writeFile(settingsFile, json({ defaultProvider: "versioned", defaultModel: "v1", defaultThinkingLevel: "high" }));
-  await writeFile(modelsFile, json({ providers: plain }));
-  const project = join(work, "dependency-project");
+test("a model removed from the global list falls back and resumes when restored without rewriting settings", async () => {
+  const saved = { defaultProvider: "reasoning", defaultModel: "deep", defaultThinkingLevel: "high" };
+  await writeFile(settingsFile, json(saved));
+  const project = join(work, "global-model-recovery");
   await mkdir(project);
   allowFileRoot(project);
-  const dependency = join(project, "version.ts");
-  const setVersion = (version) => writeFile(dependency, `export const version = ${json(version)};`);
-  await setVersion("v1");
-  const key = Symbol.for("test:versioned-deferred");
-  await withExtension("versioned-deferred", `import { version } from ${json(dependency.replaceAll("\\", "/"))};
-    export default pi => {
-      const register = () => pi.registerProvider("versioned", {
-        ...${json(thinking)}, models: [{ id: version, name: version, reasoning: true }],
-      });
-      const key = Symbol.for("test:versioned-deferred");
-      if (globalThis[key]) ${observeStartup("test:versioned-deferred-startup")};
-      else { globalThis[key] = true; register(); }
-    };`, async () => {
-    const observer = Symbol.for("test:versioned-deferred-startup");
-    const before = await readFile(settingsFile);
-    const phases = [];
-    try {
-      for (const [phase, version] of [["initial", "v1"], ["changed", "v2"], ["restored", "v1"]]) {
-        if (phase !== "initial") await setVersion(version);
-        const candidates = (await globalRead()).modelList.filter((m) => m.provider === "versioned").map((m) => m.id);
-        console.log(`B5 dependency ${phase} candidates`, json(candidates));
-        const sessionStart = globalThis[observer] = [];
-        const getState = await readStartedSession(project);
-        console.log(`B5 dependency ${phase} session_start`, json(sessionStart));
-        console.log(`B5 dependency ${phase} get_state`, json(getState));
-        const unchanged = before.equals(await readFile(settingsFile));
-        console.log(`B5 dependency ${phase} settings unchanged`, unchanged);
-        phases.push({ candidates, sessionStart, getState, unchanged });
-      }
-    } finally {
-      delete globalThis[observer];
-      delete globalThis[key];
-      const after = await readFile(settingsFile);
-      console.log("B5 dependency settings bytes", json({ unchanged: before.equals(after), before: before.toString("hex"), after: after.toString("hex") }));
-      assert.deepEqual(after, before);
-    }
-    const fallback = modelRef("asecond", "second");
-    const saved = modelRef("versioned", "v1");
-    assert.deepEqual(phases.map(({ candidates }) => candidates), [["v1"], ["v2"], ["v1"]]);
-    assert.deepEqual(phases.map(({ sessionStart }) => sessionStart), [[fallback], [fallback], [fallback]]);
-    assert.deepEqual(phases.map(({ getState }) => getState), [
-      { model: saved, thinkingLevel: "high" },
-      { model: fallback, thinkingLevel: "off" },
-      { model: saved, thinkingLevel: "high" },
-    ]);
-    assert.deepEqual(phases.map(({ unchanged }) => unchanged), [true, true, true]);
-  });
+  for (const available of [true, false, true]) {
+    const providers = available ? { ...plain, reasoning: thinking } : plain;
+    await writeFile(modelsFile, json({ providers }));
+    const expected = { model: available ? modelRef("reasoning", "deep") : modelRef("asecond", "second"), thinkingLevel: available ? "high" : "off" };
+    const defaults = await globalRead();
+    assert.deepEqual([defaults.defaultModel, defaults.defaultThinkingLevel], [expected.model, expected.thinkingLevel]);
+    assert.deepEqual(await readStartedSession(project), expected);
+    assert.equal(await readFile(settingsFile, "utf8"), json(saved));
+  }
 });
 
 test("a queued write attempts validation and commits after the preceding write fails", async () => {
@@ -495,7 +429,7 @@ test("a queued write attempts validation and commits after the preceding write f
   globalThis[key] = { entered, release };
   await withExtension("queued-after-failure", `export default async () => {
     const gates = globalThis[Symbol.for("test:queue-after-failure")];
-    if (!gates) return; // The queued Web refresh is the gate; the worker must remain independent.
+    if (!gates) return;
     gates.entered.resolve();
     await gates.release.promise;
   };`, async () => {

@@ -5,8 +5,6 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 
 const configDir = dirname(fileURLToPath(import.meta.url));
-// Direct Next dev/start (including e2e) has no bin/pi-web.js launcher.
-process.env.PI_WEB_PACKAGE_DIR ??= configDir;
 const { APP_VERSION } = createRequire(import.meta.url)("./bin/ex-product.js") as typeof import("./bin/ex-product");
 let piVersion = "unknown";
 try {
