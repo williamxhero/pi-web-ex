@@ -16,8 +16,8 @@ import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./
 
 export interface SessionViewSnapshot {
 	sessionId: string;
-	/** Opaque server revision the snapshot was validated against. */
-	revision: string;
+	/** Opaque server revision, or null for an ordinary context read without a token. */
+	revision: string | null;
 	/** Only supplied for an actual read from stable disk, never from a live wrapper. */
 	diskRevision?: string;
 	/** A user-chosen branch or a bounded base page for restoring older history. */
@@ -50,11 +50,13 @@ let invalidationEpoch = 0;
 /** Capture before an asynchronous write, then recheck after it completes. */
 export function sessionViewCacheEpoch(): number { return invalidationEpoch; }
 
+type CacheEntry = { view: SessionViewSnapshot; latest?: SessionViewSnapshot };
+
 declare global {
-	var __piSessionViewCache: Map<string, SessionViewSnapshot> | undefined;
+	var __piSessionViewCache: Map<string, CacheEntry> | undefined;
 }
 
-function cache(): Map<string, SessionViewSnapshot> {
+function cache(): Map<string, CacheEntry> {
 	if (!globalThis.__piSessionViewCache) globalThis.__piSessionViewCache = new Map();
 	return globalThis.__piSessionViewCache;
 }
@@ -79,55 +81,118 @@ function snapshotBytes(snapshot: SessionViewSnapshot): number {
 	return bytes;
 }
 
+function entryBytes({ view, latest }: CacheEntry): number {
+	return snapshotBytes(view) + (latest ? snapshotBytes(latest) : 0);
+}
+
+// Only track ids with outstanding writes. A miss followed by insert and
+// eviction must not look like an unchanged miss when its old read completes.
+const pendingWrites = new Map<string, { writers: number }>();
+
+export function watchSessionViewWrites(sessionId: string) {
+	const version = pendingWrites.get(sessionId) ?? { writers: 0 };
+	pendingWrites.set(sessionId, version);
+	version.writers++;
+	const current = () => pendingWrites.get(sessionId) === version;
+	return {
+		current,
+		release() {
+			if (--version.writers === 0 && current()) pendingWrites.delete(sessionId);
+		},
+	};
+}
+
 function evictToFit(): void {
 	const store = cache();
 	while (store.size > MAX_SESSIONS) {
 		const oldestKey = store.keys().next().value;
 		if (oldestKey === undefined) break;
+		pendingWrites.delete(oldestKey);
 		store.delete(oldestKey);
 	}
 	let total = 0;
-	for (const snapshot of store.values()) total += snapshotBytes(snapshot);
+	for (const entry of store.values()) total += entryBytes(entry);
 	while (total > MAX_TOTAL_BYTES && store.size > 0) {
 		const oldestKey = store.keys().next().value;
 		if (oldestKey === undefined) break;
 		const removed = store.get(oldestKey);
+		pendingWrites.delete(oldestKey);
 		store.delete(oldestKey);
-		if (removed) total -= snapshotBytes(removed);
+		if (removed) total -= entryBytes(removed);
 	}
 }
 
 export function getSessionViewSnapshot(sessionId: string, touch = true): SessionViewSnapshot | null {
-	const snapshot = cache().get(sessionId);
-	if (!snapshot) return null;
+	const entry = cache().get(sessionId);
+	if (!entry) return null;
 	// LRU touch on foreground access only.
 	if (touch) {
 		cache().delete(sessionId);
-		cache().set(sessionId, snapshot);
+		cache().set(sessionId, entry);
 	}
-	return snapshot;
+	return entry.view;
 }
 
-/** Store a snapshot; returns false when it was refused (oversize/invalid). */
-export function setSessionViewSnapshot(snapshot: Omit<SessionViewSnapshot, "savedAt">): boolean {
-	if (!snapshot.sessionId || !snapshot.revision) return false;
+/** The default page, never an explicitly selected branch. */
+export function getSessionLatestSnapshot(sessionId: string): SessionViewSnapshot | null {
+	const entry = cache().get(sessionId);
+	if (!entry) return null;
+	return entry.latest ?? (entry.view.historyView === "branch" ? null : entry.view);
+}
+
+type SnapshotInput = Omit<SessionViewSnapshot, "savedAt">;
+
+function storeEntry(sessionId: string, entry: CacheEntry): boolean {
+	if (entryBytes(entry) > MAX_HOT_SESSION_BYTES) return false;
 	const store = cache();
-	const entry: SessionViewSnapshot = { ...snapshot, savedAt: Date.now() };
-	const bytes = snapshotBytes(entry);
-	if (bytes > MAX_HOT_SESSION_BYTES) return false;
-	store.delete(snapshot.sessionId);
-	store.set(entry.sessionId, entry);
+	pendingWrites.delete(sessionId);
+	store.delete(sessionId);
+	store.set(sessionId, entry);
 	evictToFit();
-	return cache().has(entry.sessionId);
+	return store.has(sessionId);
+}
+
+/** Store a foreground view; an optional latest page must not displace it. */
+export function setSessionViewSnapshot(snapshot: SnapshotInput): boolean {
+	if (!snapshot.sessionId || (!snapshot.revision && !(snapshot.revision === null && !snapshot.diskRevision))) return false;
+	const view: SessionViewSnapshot = { ...snapshot, savedAt: Date.now() };
+	const prior = cache().get(snapshot.sessionId);
+	// Marking the existing default page as paged needs no second copy. A
+	// separately refreshed page survives subsequent metadata/anchor updates.
+	const latest = snapshot.historyView && (prior?.latest
+		?? (prior?.view.diskRevision && !prior.view.historyView && snapshot.historyView === "branch" ? prior.view : undefined));
+	if (latest && storeEntry(view.sessionId, { view, latest })) return true;
+	return storeEntry(view.sessionId, { view });
+}
+
+/** Refresh the bounded default page without changing a reader's branch or anchor. */
+export function setSessionLatestSnapshot(snapshot: SnapshotInput): boolean {
+	if (!snapshot.sessionId || !snapshot.diskRevision || snapshot.revision !== snapshot.diskRevision || snapshot.historyView) return false;
+	const latest: SessionViewSnapshot = { ...snapshot, savedAt: Date.now() };
+	const view = cache().get(snapshot.sessionId)?.view;
+	return storeEntry(snapshot.sessionId, view?.historyView ? { view, latest } : { view: latest });
+}
+
+/** A reader returning to the tail no longer needs the saved anchor page. */
+export function setSessionScrollHistoryView(sessionId: string, paged: boolean): void {
+	const entry = cache().get(sessionId);
+	if (!entry || entry.view.historyView === "branch" || paged === (entry.view.historyView === "paged")) return;
+	if (!paged && entry.latest) {
+		storeEntry(sessionId, { view: entry.latest });
+	} else {
+		setSessionViewSnapshot({ ...entry.view, historyView: paged ? "paged" : undefined });
+	}
 }
 
 export function deleteSessionViewSnapshot(sessionId: string): void {
 	invalidationEpoch++;
+	pendingWrites.delete(sessionId);
 	cache().delete(sessionId);
 }
 
 export function clearSessionViewCache(): void {
 	invalidationEpoch++;
+	pendingWrites.clear();
 	cache().clear();
 }
 
@@ -143,5 +208,6 @@ export function snapshotCoversLoadedEntries(
 
 /** Test seam: drop all module state. */
 export function resetSessionViewCacheForTests(): void {
+	pendingWrites.clear();
 	globalThis.__piSessionViewCache = undefined;
 }

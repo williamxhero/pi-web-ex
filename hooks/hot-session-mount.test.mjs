@@ -52,14 +52,22 @@ test("a warm first render and independent state read survive a delayed unchanged
 });
 
 test("an explicitly selected branch paints on remount before a newer default tail arrives", async (t) => {
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.window = new EventTarget();
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  globalThis.EventSource = class { readyState = 0; close() { this.readyState = 2; } };
   const firstCheck = Promise.withResolvers();
   const secondCheck = Promise.withResolvers();
   const settled = context("Default branch", "new");
   setSessionViewSnapshot({ sessionId: "warm", revision: "disk-b", diskRevision: "disk-b", leafId: "new", loadedEntryIds: ["new"], ...settled });
-  let checks = 0;
+  const checks = [];
   t.mock.method(globalThis, "fetch", async (input) => {
     const url = new URL(input, "http://localhost");
-    if (url.pathname === "/api/sessions/warm") return (++checks === 1 ? firstCheck : secondCheck).promise;
+    if (url.pathname === "/api/sessions/warm") {
+      checks.push(url);
+      return (checks.length === 1 ? firstCheck : secondCheck).promise;
+    }
     if (url.pathname === "/api/sessions/warm/context") return Response.json({ leafId: "other", context: context("Other branch", "other") });
     if (url.pathname === "/api/sessions/warm/state") return Response.json({ running: false });
     return Response.json({ success: true, data: null, modelList: [] });
@@ -70,15 +78,20 @@ test("an explicitly selected branch paints on remount before a newer default tai
     onBranchDataChange: (_tree, _leaf, select) => showBranches.resolve(select),
   };
   const first = renderHook(useAgentSession, props);
+  let reopened;
+  t.after(() => { reopened?.unmount(); clearSessionViewCache(); });
   await (await showBranches.promise)("other");
   await settle();
   first.flush();
   assert.deepEqual(first.result.entryIds, ["other"]);
   first.unmount();
-  const reopened = renderHook(useAgentSession, props);
-  t.after(() => { reopened.unmount(); clearSessionViewCache(); });
+  assert.equal(getSessionViewSnapshot("warm").diskRevision, undefined, "ordinary context did not validate the new branch against disk-b");
+  assert.equal(getSessionViewSnapshot("warm").revision, null, "the prior cache token cannot validate a different context");
+  reopened = renderHook(useAgentSession, props);
   assert.equal(reopened.result.loading, false);
   assert.deepEqual(reopened.result.entryIds, ["other"]);
+  assert.equal(checks[1]?.searchParams.get("preserveLeaf"), "other");
+  assert.equal(checks[1]?.searchParams.get("ifDiskRevision"), null);
   secondCheck.resolve(Response.json({ sessionId: "warm", diskRevision: "disk-c", leafId: "newer", context: context("New default tail", "newer") }));
   await settle();
   reopened.flush();

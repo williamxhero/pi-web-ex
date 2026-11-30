@@ -1,5 +1,5 @@
 import { latestSessionPageUrl, MAX_HOT_SESSIONS, probeSessionRevisions, type LatestSessionPage } from "./session-hot-contract";
-import { clearSessionViewCache, deleteSessionViewSnapshot, getSessionViewSnapshot, sessionViewCacheEpoch, setSessionViewSnapshot } from "./session-view-cache";
+import { clearSessionViewCache, deleteSessionViewSnapshot, getSessionLatestSnapshot, sessionViewCacheEpoch, setSessionLatestSnapshot, watchSessionViewWrites } from "./session-view-cache";
 
 type Visit = { sequence: number; count: number; retryAfter: number; failures: number; refused?: string };
 
@@ -47,13 +47,13 @@ export function createHotSessionScheduler() {
       queue.delete(id);
       const visit = visits.get(id);
       if (!visit || id === foreground || reads.has(id) || visit.refused === wanted) continue;
-      const prior = getSessionViewSnapshot(id, false);
-      if (prior?.diskRevision === wanted) continue;
+      if (getSessionLatestSnapshot(id)?.diskRevision === wanted) continue;
       const read = new AbortController();
       reads.set(id, read);
       const epoch = sessionViewCacheEpoch();
+      const cacheWrite = watchSessionViewWrites(id);
       const current = () => !read.signal.aborted && visits.get(id) === visit && foreground !== id
-        && sessionViewCacheEpoch() === epoch;
+        && sessionViewCacheEpoch() === epoch && cacheWrite.current();
       const backoff = () => { visit.retryAfter = Date.now() + Math.min(30_000, 1000 * 2 ** visit.failures++); };
       void (async () => {
         try {
@@ -65,10 +65,7 @@ export function createHotSessionScheduler() {
           if (!current()) return;
           if (page.sessionId !== id || !page.diskRevision) throw new Error("Unexpected session page");
           if (!page.context.messages.length) { visit.refused = page.diskRevision; return; }
-          // Another writer (e.g. a foreground read) published while we were in flight.
-          const existing = getSessionViewSnapshot(id, false);
-          if (existing !== prior) return;
-          if (!setSessionViewSnapshot({
+          if (!setSessionLatestSnapshot({
             ...page.context, sessionId: id, revision: page.diskRevision, diskRevision: page.diskRevision,
             leafId: page.leafId, hasBranches: page.hasBranches, toolNames: page.toolNames,
             loadedEntryIds: page.context.entryIds, turnsBefore: page.context.turnsBefore ?? 0,
@@ -78,6 +75,7 @@ export function createHotSessionScheduler() {
         } catch {
           if (current()) backoff();
         } finally {
+          cacheWrite.release();
           reads.delete(id);
           pump();
         }
@@ -108,9 +106,7 @@ export function createHotSessionScheduler() {
       for (const [id, visit] of candidates) {
         const token = revisions[id];
         if (foreground === id || reads.has(id) || visits.get(id) !== visit) continue;
-        const snapshot = getSessionViewSnapshot(id, false);
-        // The latest disk page has no authority over a reader's branch or anchor.
-        if (token && visit.refused !== token && !snapshot?.historyView && snapshot?.diskRevision !== token) queue.set(id, token);
+        if (token && visit.refused !== token && getSessionLatestSnapshot(id)?.diskRevision !== token) queue.set(id, token);
         else queue.delete(id);
       }
       pump();

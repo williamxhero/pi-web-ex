@@ -1009,6 +1009,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const revisionUnchanged = Boolean(
         !historyInvalid && d.snapshotRevision
         && cached?.revision === d.snapshotRevision
+        && cached.leafId === d.leafId && activeLeafIdRef.current === d.leafId
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
       const persistedMessages = revisionUnchanged ? messagesRef.current : d.context.messages;
@@ -1116,6 +1117,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const d = await res.json() as { context: SessionData["context"]; leafId?: string | null };
       if (sessionIdRef.current !== sid || options?.signal?.aborted || !sessionHookMountedRef.current
         || generation !== presentationRef.current.generation) return;
+      const chosenLeaf = d.leafId ?? leafId;
+      if (!before) diskPreviewRef.current = null;
       setHistoryCursor(d.context.oldestEntryId);
       setHasEarlierMessages(d.context.hasMore);
       setEarlierTurnCount(d.context.turnsBefore ?? 0);
@@ -1129,21 +1132,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           hasMore: d.context.hasMore,
           turnsBefore: d.context.turnsBefore,
         } : d.context;
-        return { ...prev, context };
+        return before ? { ...prev, context } : {
+          ...prev, context, leafId: chosenLeaf, snapshotRevision: null, diskRevision: null,
+        };
       });
       if (before) {
         // Older page: prepend so scroll position stays anchored.
         setMessages((prev) => [...d.context.messages, ...prev]);
         setEntryIds((prev) => [...d.context.entryIds, ...prev]);
       } else {
-        const chosenLeaf = d.leafId ?? leafId;
         setActiveLeafId(chosenLeaf);
         setMessages(d.context.messages);
         setEntryIds(d.context.entryIds ?? []);
         const base = getSessionViewSnapshot(sid, false);
         if (base && chosenLeaf && sessionViewCacheEpoch() === cacheEpoch) {
           setSessionViewSnapshot({
-            ...base, ...d.context, leafId: chosenLeaf, historyView: presentationRef.current.explicitLeaf ? "branch" : undefined,
+            // An ordinary context read did not validate either token from the old view.
+            ...base, ...d.context, leafId: chosenLeaf, revision: null, diskRevision: undefined,
+            historyView: presentationRef.current.explicitLeaf ? "branch" : undefined,
             summaryTree: undefined,
             loadedEntryIds: d.context.entryIds, turnsBefore: d.context.turnsBefore ?? 0,
           });
@@ -2784,7 +2790,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       presentationRef.current = { ...previous, generation };
       return;
     }
-    diskPreviewRef.current = null;
     if (leafId) {
       sendAgentCommand(sid, { type: "navigate_tree", targetId: leafId }).catch(() => {});
     }
