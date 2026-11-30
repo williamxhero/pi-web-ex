@@ -17,7 +17,7 @@ import { startServerPerf } from "@/lib/perf";
 import { computeSessionRevision } from "@/lib/session-revision";
 import { readDiskRevision } from "@/lib/session-disk-revision";
 import { readStableLatestPage, readStableRequestedLeaf } from "@/lib/session-disk-snapshot";
-import { NO_STORE } from "@/lib/session-ids-request";
+import { NO_STORE, noStoreRefusal } from "@/lib/session-ids-request";
 import type { SessionEntry } from "@/lib/types";
 import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
@@ -49,7 +49,7 @@ export async function GET(
     // must not scan disk. Mid-run the wrapper owns the write path.
     let liveWrapper = getLiveRpcSession(id);
     let wrapperRebuilt = false;
-    if (ifDiskRevision && !knownPath) return NextResponse.json({ error: "Session not found" }, { status: 404, headers: NO_STORE });
+    if (ifDiskRevision && !knownPath) return noStoreRefusal(404, "Session not found");
     const unchanged = ifDiskRevision && diskBefore === ifDiskRevision;
     const staleWrapper = liveWrapper && ifDiskLeaf && !liveWrapper.inner.sessionManager.getEntry(ifDiskLeaf);
     if ((force || (ifDiskRevision && (!unchanged || staleWrapper) && liveWrapper && !liveWrapper.isRunning()))
@@ -58,7 +58,7 @@ export async function GET(
       liveWrapper = undefined;
     }
     if (ifDiskRevision && knownPath && !diskBefore && !liveWrapper) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404, headers: NO_STORE });
+      return noStoreRefusal(404, "Session not found");
     }
     if (ifDiskRevision && (unchanged || liveWrapper)) {
       const headers = wrapperRebuilt ? { ...NO_STORE, "X-Pi-Wrapper-Rebuilt": "1" } : NO_STORE;
