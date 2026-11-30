@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { mkdtemp, appendFile, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, moduleCache: false });
+const { GET: getContext } = await jiti.import("./[id]/context/route.ts");
+const { GET: getDetail } = await jiti.import("./[id]/route.ts");
+const { cacheSessionPath, invalidateSessionPathCache } = await jiti.import("../../../lib/session-reader.ts");
+const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
+
+async function fixture(t, hooks = {}) {
+  const dir = await mkdtemp(join(process.env.PI_TICKET_FIXTURES ?? tmpdir(), "hot-session-"));
+  const manager = SessionManager.create(dir, dir);
+  const id = manager.getSessionId();
+  const path = manager.getSessionFile();
+  manager.appendMessage({ role: "user", content: "Initial message", timestamp: 1 });
+  cacheSessionPath(id, path);
+  const original = globalThis.__piSessions;
+  globalThis.__piSessions = new Map([[id, {
+    isAlive: () => true,
+    isClosing: () => false,
+    inner: { sessionManager: manager },
+    evictIfDiskAhead: () => assert.fail("disk-only read must not evict a wrapper"),
+    ...hooks,
+  }]]);
+  t.after(async () => {
+    globalThis.__piSessions = original;
+    invalidateSessionPathCache(id);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const params = { params: Promise.resolve({ id }) };
+  return { id, path, params, manager, snapshot: () => getContext(new Request(`http://localhost/api/sessions/${id}/context?snapshot=latest`), params) };
+}
+
+async function probe(ids, headers = {}) {
+  const { POST } = await jiti.import("./revisions/route.ts");
+  return POST(new Request("http://localhost/api/sessions/revisions", {
+    method: "POST", headers: { "content-type": "application/json", origin: "http://localhost", host: "localhost", ...headers }, body: JSON.stringify({ ids }),
+  }));
+}
+
+test("the stable latest page reads a settled external append even with a stale wrapper", async (t) => {
+  const { id, path, manager, snapshot } = await fixture(t);
+  const external = SessionManager.open(path);
+  for (let i = 0; i < 55; i++) external.appendMessage({ role: "user", content: `From CLI ${i}`, timestamp: i + 2 });
+  assert.equal(manager.getEntries().length, 1);
+  const response = await snapshot();
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.leafId, external.getLeafId());
+  assert.equal(data.context.messages.length, 50);
+  assert.equal(data.context.messages.at(-1).content, "From CLI 54");
+  assert.equal(data.context.hasMore, true);
+  const revisions = await (await probe([id])).json();
+  assert.deepEqual(revisions, { revisions: { [id]: data.diskRevision } });
+  assert.equal(typeof data.diskRevision, "string");
+});
+
+test("an incomplete write is not published or repaired; a later stable page binds to its own revision", async (t) => {
+  const { id, path, manager, snapshot } = await fixture(t);
+  const before = await snapshot();
+  const initial = await before.json();
+  const line = JSON.stringify({ type: "message", id: "partial1", parentId: manager.getLeafId(), timestamp: new Date().toISOString(), message: { role: "user", content: "Settled now", timestamp: 2 } });
+  await appendFile(path, line.slice(0, -2));
+  const partial = await readFile(path);
+  assert.equal((await snapshot()).status, 409);
+  assert.deepEqual(await readFile(path), partial);
+  const { revisions } = await (await probe([id])).json();
+  assert.notEqual(revisions[id], initial.diskRevision);
+  await appendFile(path, line.slice(-2) + "\n");
+  const current = await (await snapshot()).json();
+  assert.notEqual(current.diskRevision, revisions[id]);
+  assert.equal(current.context.messages.at(-1).content, "Settled now");
+});
+
+test("unchanged foreground checks avoid the tree and active wrappers retain ownership", async (t) => {
+  let busy = false;
+  const { id, path, params, manager, snapshot } = await fixture(t, { isRunning: () => busy });
+  t.mock.method(manager, "getTree", () => assert.fail("conditional fast path must not read the tree"));
+  const { diskRevision, leafId } = await (await snapshot()).json();
+  const request = () => new Request(`http://localhost/api/sessions/${id}?ifDiskRevision=${diskRevision}&ifDiskLeaf=${leafId}`);
+  assert.equal((await getDetail(request(), params)).status, 204);
+  busy = true;
+  SessionManager.open(path).appendMessage({ role: "user", content: "New committed text", timestamp: 2 });
+  assert.equal((await getDetail(request(), params)).status, 204);
+});
+
+test("batch metadata is limited, untrusted requests are refused, and unknown ids do not discover files", async (t) => {
+  const { id } = await fixture(t);
+  assert.equal((await probe(Array.from({ length: 11 }, () => id))).status, 400);
+  assert.equal((await probe([id], { origin: "https://foreign.invalid" })).status, 403);
+  const response = await probe([id, "nonexistent-id", id]);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const { revisions } = await response.json();
+  assert.equal(typeof revisions[id], "string");
+  assert.equal(revisions["nonexistent-id"], null);
+});

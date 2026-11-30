@@ -15,6 +15,9 @@ import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
 import { startServerPerf } from "@/lib/perf";
 import { computeSessionRevision } from "@/lib/session-revision";
+import { readDiskRevision } from "@/lib/session-disk-revision";
+import { readStableLatestPage } from "@/lib/session-disk-snapshot";
+import { NO_STORE } from "@/lib/session-ids-request";
 import type { SessionEntry } from "@/lib/types";
 import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
@@ -33,17 +36,38 @@ export async function GET(
     perf?.span("resolve");
     const searchParams = new URL(req.url).searchParams;
     const force = searchParams.get("force") === "1";
+    const ifDiskRevision = searchParams.get("ifDiskRevision");
+    const ifDiskLeaf = searchParams.get("ifDiskLeaf");
+    const preserveLeaf = searchParams.get("preserveLeaf");
+    const knownPath = ifDiskRevision ? await resolveSessionPath(id) : null;
+    const diskBefore = knownPath ? await readDiskRevision(knownPath) : null;
 
     // A live wrapper only reflects the appends pi-web itself made. When another
     // pi process (the TUI) writes the same session file, the in-memory index
-    // stays stale. Only probe on ?force=1 (session mount / page refresh): two
-    // processes writing one JSONL is unsupported, so post-turn reads must not
-    // scan disk. Eviction is idle-only; mid-run the wrapper owns the write path.
+    // stays stale. Only reconcile on explicit force or a conditional foreground
+    // open that found a disk change/stale wrapper. Ordinary post-turn reads
+    // must not scan disk. Mid-run the wrapper owns the write path.
     let liveWrapper = getLiveRpcSession(id);
     let wrapperRebuilt = false;
-    if (force && liveWrapper?.evictIfDiskAhead()) {
+    if (ifDiskRevision && !knownPath) return NextResponse.json({ error: "Session not found" }, { status: 404, headers: NO_STORE });
+    const unchanged = ifDiskRevision && diskBefore === ifDiskRevision;
+    const staleWrapper = liveWrapper && ifDiskLeaf && !liveWrapper.inner.sessionManager.getEntry(ifDiskLeaf);
+    if ((force || (ifDiskRevision && (!unchanged || staleWrapper) && liveWrapper && !liveWrapper.isRunning()))
+      && liveWrapper?.evictIfDiskAhead()) {
       wrapperRebuilt = true;
       liveWrapper = undefined;
+    }
+    if (ifDiskRevision && knownPath && !diskBefore && !liveWrapper) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404, headers: NO_STORE });
+    }
+    if (ifDiskRevision && (unchanged || liveWrapper)) {
+      const headers = wrapperRebuilt ? { ...NO_STORE, "X-Pi-Wrapper-Rebuilt": "1" } : NO_STORE;
+      return new Response(null, { status: 204, headers });
+    }
+    if (ifDiskRevision) {
+      const response = await readStableLatestPage(id, preserveLeaf ?? undefined);
+      if (wrapperRebuilt) response.headers.set("X-Pi-Wrapper-Rebuilt", "1");
+      return response;
     }
     const liveRpc = liveWrapper;
     const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
@@ -51,6 +75,7 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
+    const before = resolvedPath ? await readDiskRevision(resolvedPath) : null;
     const sm = liveRpc?.inner.sessionManager ?? openSessionManager(resolvedPath!);
     perf?.span("open");
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
@@ -139,37 +164,24 @@ export async function GET(
       transient: !filePath || !existsSync(filePath),
     }]))[0] : null;
 
-    return perf?.attach(NextResponse.json(
-      {
-        sessionId: id,
-        filePath,
-        info,
-        leafId,
-        tree,
-        ...(summaryTree ? { treeFormat: "summary" as const } : {}),
-        snapshotRevision,
-        context,
-        stats,
-        totalActiveMs,
-        ...(toolNames !== undefined ? { toolNames } : {}),
-        ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
-      },
-    )) ?? NextResponse.json(
-      {
-        sessionId: id,
-        filePath,
-        info,
-        leafId,
-        tree,
-        ...(summaryTree ? { treeFormat: "summary" as const } : {}),
-        snapshotRevision,
-        context,
-        stats,
-        totalActiveMs,
-        ...(toolNames !== undefined ? { toolNames } : {}),
-        ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
-      },
-    );
+    const diskRevision = before && resolvedPath && await readDiskRevision(resolvedPath) === before ? before : null;
+    // A detail from the live owner may enrich the foreground, but may replace
+    // a disk preview only if that preview's leaf is on its actual active path.
+    let preservesLeaf = !preserveLeaf;
+    if (preserveLeaf) {
+      for (let entry = leafId ? sm.getEntry(leafId) : undefined; entry; entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined) {
+        if (entry.id === preserveLeaf) { preservesLeaf = true; break; }
+      }
+    }
+    const response = NextResponse.json({
+      sessionId: id, filePath, info, leafId, tree,
+      ...(summaryTree ? { treeFormat: "summary" as const } : {}),
+      snapshotRevision, diskRevision, context, stats, totalActiveMs,
+      ...(preserveLeaf ? { preservesLeaf } : {}),
+      ...(toolNames !== undefined ? { toolNames } : {}),
+      ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
+    }, { headers: NO_STORE });
+    return perf?.attach(response) ?? response;
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

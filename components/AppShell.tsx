@@ -76,6 +76,8 @@ import type { BlockingExtensionUiRequest, SessionInfo, SessionTreeNode } from "@
 import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { AgentEndInfo, NewSessionChoices } from "@/hooks/useAgentSession";
+import { createHotSessionScheduler } from "@/lib/session-hot-scheduler";
+import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { formatActiveDuration, formatCompactCount, formatCostShort } from "@/lib/session-stats-format";
 import type { FileViewerState } from "@/lib/file-viewer-state";
@@ -171,6 +173,7 @@ export function AppShell() {
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
+  const [hotSessions] = useState(createHotSessionScheduler);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
@@ -362,9 +365,11 @@ export function AppShell() {
   const [branchActiveLeafId, setBranchActiveLeafId] = useState<string | null>(null);
   const [branchSwitchLocked, setBranchSwitchLocked] = useState(false);
   const branchLeafChangeFnRef = useRef<((leafId: string | null) => void) | null>(null);
-  const sessionHasBranches = hasSessionBranches(branchTree);
+  const [previewHasBranches, setPreviewHasBranches] = useState(false);
+  const sessionHasBranches = previewHasBranches || hasSessionBranches(branchTree);
 
-  const handleBranchDataChange = useCallback((tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => {
+  const handleBranchDataChange = useCallback((tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean, hasBranches?: boolean) => {
+    setPreviewHasBranches(Boolean(hasBranches));
     setBranchTree(tree);
     setBranchActiveLeafId(activeLeafId);
     setBranchSwitchLocked(locked);
@@ -1047,6 +1052,7 @@ export function AppShell() {
         return;
       }
     }
+    hotSessions.claim(session.id, !session.transient && !isHiddenRelation(session.relation));
     setNewSessionCwd(null);
     setSelectedSession(session);
     setSessionKey((k) => k + 1);
@@ -1073,7 +1079,7 @@ export function AppShell() {
     if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
+  }, [activeCwd, changeFileWorkspace, hotSessions, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
 
   const handleNewSession = useCallback((sessionId: string, cwd: string, projectKey?: string | null, options?: NewSessionOptions) => {
     invalidateWorkspaceRestore();
@@ -1345,6 +1351,8 @@ export function AppShell() {
   }, [initialLinkedSessionId]);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
+    hotSessions.forget(sessionId);
+    deleteSessionViewSnapshot(sessionId);
     invalidateWorkspaceRestore();
     setRefreshKey((k) => k + 1);
     // The DELETE can outlive a session switch: this callback's captured
@@ -1372,7 +1380,7 @@ export function AppShell() {
       setActiveTopPanel((panel) => panel === "debug" ? panel : null);
       router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false });
     }
-  }, [invalidateWorkspaceRestore, router]);
+  }, [hotSessions, invalidateWorkspaceRestore, router]);
 
   const handleOpenFile = useCallback((
     filePath: string,
@@ -1554,6 +1562,10 @@ export function AppShell() {
 
   // One session, one chat: opening a subagent or side chat in the main chat closes its tab.
   const selectedSessionId = selectedSession?.id;
+  const selectedHotEligible = Boolean(selectedSession && !selectedSession.transient && !isHiddenRelation(selectedSession.relation));
+  useLayoutEffect(() => {
+    hotSessions.claim(selectedSessionId ?? null, selectedHotEligible);
+  }, [hotSessions, selectedSessionId, selectedHotEligible]);
   useEffect(() => {
     if (agentTabs.some((tab) => tab.sessionId === selectedSessionId)) handleCloseFileTab(`agent:${selectedSessionId}`);
   }, [agentTabs, handleCloseFileTab, selectedSessionId]);
@@ -1718,6 +1730,7 @@ export function AppShell() {
     <>
       <SessionSidebar
         selectedSessionId={selectedSession?.id ?? null}
+        hotSessions={hotSessions}
         onSelectSession={handleSelectSession}
         onSelectSideChat={handleSelectSideChat}
         onNewSession={handleNewSession}
@@ -3007,6 +3020,7 @@ export function AppShell() {
               onDebugSnapshotReaderChange={handleDebugSnapshotReaderChange}
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
+              sessionDetailsRequested={activeTopPanel === "branches" || activeTopPanel === "session"}
               onOpenSettings={openSettingsSection}
               onContextUsageChange={handleContextUsageChange}
               onOpenFile={handleOpenLinkedFile}
@@ -3228,6 +3242,7 @@ export function AppShell() {
     </div>
     {settingsSection && (
       <SettingsPanel
+        onSignedOut={hotSessions.signOut}
         cwd={projectTrustCwd}
         sessionId={selectedSession?.id ?? null}
         initialSection={settingsSection}

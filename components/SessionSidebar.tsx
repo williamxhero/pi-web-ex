@@ -271,6 +271,7 @@ interface Props {
   hiddenFinishedSessionIds?: Set<string>;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
   onSessionsChange?: (sessions: SessionInfo[]) => void;
+  hotSessions?: ReturnType<typeof import("@/lib/session-hot-scheduler").createHotSessionScheduler>;
 }
 
 /**
@@ -564,7 +565,7 @@ function buttonAnchor(element: HTMLElement, align: "start" | "end"): SidebarMenu
   return { kind: "rect", rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, align };
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSideChat, onNewSession, controlRef, onNewSessionContextChange, initialSessionId, initialSessionLinked, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onInsertSessionReference, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onSessionsChange }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSideChat, onNewSession, controlRef, onNewSessionContextChange, initialSessionId, initialSessionLinked, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onInsertSessionReference, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onSessionsChange, hotSessions }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -762,6 +763,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
 
   // Reads shared across browsers (#1559, lib/unread-markers.ts): the rows
   // show this browser's markers that no read covers, and covered ones go.
+  const uiStateRef = useRef(uiState);
+  uiStateRef.current = uiState;
   const readAt = uiState.readAt;
   const unreadSessionIds = useMemo(() => unreadIdsOf(unreadMarks, readAt), [unreadMarks, readAt]);
   useEffect(() => {
@@ -1085,6 +1088,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
 
     const poll = async () => {
       if (stopped || document.visibilityState !== "visible") return;
+      if (navigator.onLine !== false) {
+        hotSessions?.setEnabled(true);
+        void hotSessions?.tick((id) => Boolean(uiStateRef.current.sessions[id]?.pinnedAt));
+      }
       const current = new AbortController();
       controller?.abort();
       controller = current;
@@ -1160,20 +1167,32 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         void poll();
         return;
       }
+      hotSessions?.setEnabled(false);
       clearTimer();
       controller?.abort();
       controller = null;
     };
+    const onOffline = () => hotSessions?.setEnabled(false);
+    const onOnline = () => {
+      if (document.visibilityState !== "visible") return;
+      hotSessions?.setEnabled(true);
+      void hotSessions?.tick((id) => Boolean(uiStateRef.current.sessions[id]?.pinnedAt));
+    };
 
     void poll();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       stopped = true;
       clearTimer();
       controller?.abort();
+      hotSessions?.setEnabled(false);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
-  }, [loadSessions, noteUiRevision]);
+  }, [hotSessions, loadSessions, noteUiRevision]);
 
   useEffect(() => {
     onRunningSessionIdsChange?.(runningSessionIds);

@@ -25,6 +25,8 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     sessionKey: 0,
     routerReplaced: null,
     refreshBumped: false,
+    forgotten: [],
+    cleared: [],
   };
   const context = vm.createContext({
     crypto: globalThis.crypto,
@@ -36,6 +38,8 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     activeNewSessionDraftKeyRef: { current: null },
     invalidateWorkspaceRestore() {},
     clearTabOpenSession() {},
+    hotSessions: { forget: (id) => state.forgotten.push(id) },
+    deleteSessionViewSnapshot: (id) => state.cleared.push(id),
     setRefreshKey: () => { state.refreshBumped = true; },
     setNewSessionDraftId: (id) => { state.newSessionDraftId = id; },
     setSelectedSession: (value) => { state.setSelectedSession.push(value); },
@@ -78,6 +82,8 @@ test("a delete completing after the user navigated away keeps the new chat", () 
   const navigatedTo = { id: "next-session", cwd: "/project-b", projectKey: "/project-b" };
   const state = runHandleSessionDeleted(deleting, navigatedTo);
   assert.equal(state.refreshBumped, true, "sidebar list still refreshes");
+  assert.deepEqual(state.forgotten, ["gone-session"]);
+  assert.deepEqual(state.cleared, ["gone-session"]);
   assert.deepEqual(state.setSelectedSession, [], "selection is untouched");
   assert.deepEqual(state.setNewSessionCwd, [], "no empty composer");
   assert.equal(state.newSessionDraftId, null);

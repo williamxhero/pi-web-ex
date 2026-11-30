@@ -117,6 +117,8 @@ test("New restores the draft after session navigation and workspace auto-restore
         workspaceKeyOf: (value) => value.projectKey ?? value.cwd,
         useCallback: (callback) => callback,
         useGlobalKeyboardShortcuts() {},
+        hotSessions: { claim() {} },
+        isHiddenRelation: () => false,
         activeNewSessionDraftKeyRef: { current: `new:initial:${cwd}` },
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
@@ -216,6 +218,8 @@ test("New in another project adopts it up front and parks the composer's draft",
   const fileTab = { id: "file:/p1/notes.md", filePath: "/p1/notes.md" };
   const context = vm.createContext({
     ...draftStore,
+    hotSessions: { claim() {} },
+    isHiddenRelation: () => false,
     crypto: globalThis.crypto,
     URLSearchParams,
     window: { location: { pathname: "/", search: "" } },
@@ -302,6 +306,8 @@ test("the composer's bar moves the fresh composer's draft and model picks instea
   const choices = { model: { provider: "custom", modelId: "fast" }, thinkingLevel: "high" };
   const context = vm.createContext({
     ...draftStore,
+    hotSessions: { claim() {} },
+    isHiddenRelation: () => false,
     crypto: globalThis.crypto,
     URLSearchParams,
     window: { location: { pathname: "/", search: "" } },
@@ -474,6 +480,8 @@ test("a new session puts the caret in the fresh composer on desktop only (#1313)
   const focused = [];
   const context = vm.createContext({
     ...draftStore,
+    hotSessions: { claim() {} },
+    isHiddenRelation: () => false,
     crypto: globalThis.crypto,
     URLSearchParams,
     window: { location: { pathname: "/", search: "" } },

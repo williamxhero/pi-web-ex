@@ -52,6 +52,7 @@ interface Props {
   openAtHome?: boolean;
   onClose: () => void;
   onSessionReloaded: () => void;
+  onSignedOut?: () => void;
   globalModelDefaults: React.ComponentProps<typeof GlobalModelDefaultsSettings>;
   quoteSelectionEnabled: boolean;
   onQuoteSelectionChange: (enabled: boolean) => void;
@@ -96,7 +97,7 @@ const QUEUE_MODES = [
   ["all", "settings.queueModeAll"],
 ] as const;
 
-function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, globalModelDefaults }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "globalModelDefaults">) {
+function GeneralSettings({ sessionId, onSessionReloaded, onSignedOut, quoteSelectionEnabled, onQuoteSelectionChange, globalModelDefaults }: Pick<Props, "sessionId" | "onSessionReloaded" | "onSignedOut" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "globalModelDefaults">) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { preference, setThemePreference } = useTheme();
   const { width: chatContentWidth, setWidth: setChatContentWidth, fontSize, setFontSize } = useChatAppearance();
@@ -136,6 +137,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       // Unsent text stays in this browser's storage otherwise.
       clearStoredDrafts();
+      onSignedOut?.();
       window.location.replace("/login");
     } catch {
       setLogoutError(t("auth.logoutFailed"));
@@ -727,6 +729,7 @@ export function SettingsPanel({
   openAtHome = false,
   onClose: closeSettings,
   onSessionReloaded,
+  onSignedOut,
   globalModelDefaults,
   quoteSelectionEnabled,
   onQuoteSelectionChange,
@@ -924,7 +927,7 @@ export function SettingsPanel({
             </nav>
           )}
           <ConfigDetailNavigationContext.Provider value={detailNavigation}>
-          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} globalModelDefaults={globalModelDefaults} />)}
+          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} onSignedOut={onSignedOut} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} globalModelDefaults={globalModelDefaults} />)}
           {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} />)}
           {/* Visited sections stay mounted, so the ones whose answer depends on trust take the page's
               status and load again in place when trusting from Settings › MCP changes it. */}

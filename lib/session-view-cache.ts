@@ -6,17 +6,22 @@
 // - Page-memory only. Never localStorage/IndexedDB/Service Worker, never sent
 //   anywhere. Cleared by a full page reload by design.
 // - LRU: at most MAX_SESSIONS sessions and MAX_TOTAL_BYTES serialized bytes;
-//   oversize or error snapshots are simply not cached.
+//   oversize or error snapshots cannot displace a usable prior snapshot.
 // - Only *settled history* is cached: the confirmed message window, entry ids,
 //   active leaf, pagination cursor, summary tree, and display stats. Never
 //   streaming state, queued messages, run state, or SSE objects.
 
 import type { AgentMessage } from "./types";
+import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
 export interface SessionViewSnapshot {
 	sessionId: string;
 	/** Opaque server revision the snapshot was validated against. */
 	revision: string;
+	/** Only supplied for an actual read from stable disk, never from a live wrapper. */
+	diskRevision?: string;
+	hasBranches?: boolean;
+	toolNames?: string[];
 	messages: AgentMessage[];
 	entryIds: string[];
 	leafId: string | null;
@@ -36,9 +41,12 @@ export interface SessionViewSnapshot {
 	savedAt: number;
 }
 
-const MAX_SESSIONS = 8;
-const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
-const TTL_MS = 10 * 60_000;
+const MAX_SESSIONS = MAX_HOT_SESSIONS;
+const MAX_TOTAL_BYTES = MAX_HOT_TOTAL_BYTES;
+let invalidationEpoch = 0;
+
+/** Capture before an asynchronous write, then recheck after it completes. */
+export function sessionViewCacheEpoch(): number { return invalidationEpoch; }
 
 declare global {
 	var __piSessionViewCache: Map<string, SessionViewSnapshot> | undefined;
@@ -60,7 +68,7 @@ function snapshotBytes(snapshot: SessionViewSnapshot): number {
 	if (known !== undefined) return known;
 	let bytes: number;
 	try {
-		bytes = JSON.stringify(snapshot).length;
+		bytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
 	} catch {
 		// Circular or non-serializable payload — treat as oversize.
 		bytes = Number.MAX_SAFE_INTEGER;
@@ -87,16 +95,14 @@ function evictToFit(): void {
 	}
 }
 
-export function getSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
+export function getSessionViewSnapshot(sessionId: string, touch = true): SessionViewSnapshot | null {
 	const snapshot = cache().get(sessionId);
 	if (!snapshot) return null;
-	if (Date.now() - snapshot.savedAt > TTL_MS) {
+	// LRU touch on foreground access only.
+	if (touch) {
 		cache().delete(sessionId);
-		return null;
+		cache().set(sessionId, snapshot);
 	}
-	// LRU touch.
-	cache().delete(sessionId);
-	cache().set(sessionId, snapshot);
 	return snapshot;
 }
 
@@ -104,20 +110,22 @@ export function getSessionViewSnapshot(sessionId: string): SessionViewSnapshot |
 export function setSessionViewSnapshot(snapshot: Omit<SessionViewSnapshot, "savedAt">): boolean {
 	if (!snapshot.sessionId || !snapshot.revision) return false;
 	const store = cache();
-	store.delete(snapshot.sessionId);
 	const entry: SessionViewSnapshot = { ...snapshot, savedAt: Date.now() };
 	const bytes = snapshotBytes(entry);
-	if (bytes > MAX_TOTAL_BYTES) return false;
+	if (bytes > MAX_HOT_SESSION_BYTES) return false;
+	store.delete(snapshot.sessionId);
 	store.set(entry.sessionId, entry);
 	evictToFit();
 	return cache().has(entry.sessionId);
 }
 
 export function deleteSessionViewSnapshot(sessionId: string): void {
+	invalidationEpoch++;
 	cache().delete(sessionId);
 }
 
 export function clearSessionViewCache(): void {
+	invalidationEpoch++;
 	cache().clear();
 }
 

@@ -22,6 +22,7 @@ import { forkFailureMessage } from "@/lib/sidebar-actions";
 import {
   deleteSessionViewSnapshot,
   getSessionViewSnapshot,
+  sessionViewCacheEpoch,
   setSessionViewSnapshot,
   snapshotCoversLoadedEntries,
 } from "@/lib/session-view-cache";
@@ -83,6 +84,9 @@ export interface SessionData {
   toolNames?: string[];
   /** Opaque freshness token for the session view cache (summary tree reads). */
   snapshotRevision?: string | null;
+  diskRevision?: string | null;
+  hasBranches?: boolean;
+  preservesLeaf?: boolean;
   /** "summary" when `tree` carries the body-free navigation format. */
   treeFormat?: "summary";
   context: {
@@ -248,7 +252,7 @@ export interface UseAgentSessionOptions {
   onSideSession?: (session: SessionInfo, prompt: string | null) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
-  onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean) => void;
+  onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void, locked: boolean, hasBranches?: boolean) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
   onSystemToolsChange?: (tools: ToolEntry[] | null) => void;
   /** Registers an action that lazily starts the session and loads its prompt and tools. */
@@ -256,6 +260,7 @@ export interface UseAgentSessionOptions {
   /** Registers the debug panel's reader of this page's stream and lease: it reads refs only, never a request. */
   onDebugSnapshotReaderChange?: (reader: (() => DebugClientSession) | null) => void;
   onSessionStatsPanelOpen?: () => void;
+  sessionDetailsRequested?: boolean;
   /** Opens Settings on a section; a bare `/mcp` the built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
@@ -467,22 +472,34 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const isNew = session === null && newSessionCwd !== null;
   const initialChoices = isNew ? opts.initialNewSessionChoices ?? null : null;
 
-  const [data, setData] = useState<SessionData | null>(null);
-  const [loading, setLoading] = useState(!isNew);
+  const [initialSnapshot] = useState(() => session ? getSessionViewSnapshot(session.id) : null);
+  const lastCacheWriteEpoch = useRef(sessionViewCacheEpoch());
+  const [data, setData] = useState<SessionData | null>(() => initialSnapshot ? {
+    sessionId: initialSnapshot.sessionId,
+    filePath: session?.path ?? "",
+    totalActiveMs: initialSnapshot.totalActiveMs ?? 0,
+    tree: (initialSnapshot.summaryTree ?? []) as SessionData["tree"],
+    leafId: initialSnapshot.leafId,
+    context: initialSnapshot,
+    hasBranches: initialSnapshot.hasBranches,
+    toolNames: initialSnapshot.toolNames,
+    stats: initialSnapshot.stats as SessionData["stats"],
+  } : null);
+  const [loading, setLoading] = useState(!isNew && !initialSnapshot);
   const [error, setError] = useState<string | null>(null);
-  const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [activeLeafId, setActiveLeafId] = useState<string | null>(initialSnapshot?.leafId ?? null);
+  const [messages, setMessages] = useState<AgentMessage[]>(initialSnapshot?.messages ?? []);
   const [activeToolResults, setActiveToolResults] = useState<Map<string, ToolResultMessage>>(new Map());
   // Running tool calls' clocks, on `performance.now()` (lib/tool-clock.ts).
   const [toolClocks, setToolClocks] = useState<ToolClocks>(NO_TOOL_CLOCKS);
-  const [entryIds, setEntryIds] = useState<string[]>([]);
+  const [entryIds, setEntryIds] = useState<string[]>(initialSnapshot?.entryIds ?? []);
   // Entry ids that took over a run's message keys when the file was read again (lib/message-keys.ts).
   const [messageKeyAliases, setMessageKeyAliases] = useState<ReadonlyMap<string, string>>(() => new Map());
   // Entry ids of user messages sent during the run, for their "New session" only (withLiveUserEntryId()).
   const [liveUserEntryIds, setLiveUserEntryIds] = useState<ReadonlyMap<AgentMessage, string>>(() => new Map());
-  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
-  const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
-  const [earlierTurnCount, setEarlierTurnCount] = useState(0);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(initialSnapshot?.oldestEntryId ?? null);
+  const [hasEarlierMessages, setHasEarlierMessages] = useState(initialSnapshot?.hasMore ?? false);
+  const [earlierTurnCount, setEarlierTurnCount] = useState(initialSnapshot?.turnsBefore ?? 0);
   // Outside React state: a streamed chunk must not re-render the whole chat (see StreamingStore).
   const [streamingStore] = useState(createStreamingStore);
   const dispatch = streamingStore.dispatch;
@@ -545,6 +562,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [extensionCustomUis, setExtensionCustomUis] = useState<ExtensionUiCustomRequest[]>([]);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const extensionStatusEventVersion = useRef(0);
+  const extensionWidgetEventVersion = useRef(0);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
 
@@ -578,7 +596,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // False while the session carries no tool selection of its own, so its loadout
   // follows settings.json defaultTools and the picker must say so rather than
   // labelling it with whichever preset the resolved tools happen to match.
-  const sessionToolsPinnedRef = useRef(false);
+  const sessionToolsPinnedRef = useRef(initialSnapshot?.toolNames !== undefined);
   const agentRunningRef = useRef(false);
   const sdkAgentActiveRef = useRef(false);
   const rpcPromptPendingRef = useRef(false);
@@ -624,6 +642,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const unconfirmedSendRef = useRef<UnconfirmedSend | null>(null);
   // The context the newest session read found, and the order its request
   // started in: only a read started after the run settled can settle it.
+  const presentationRef = useRef({ generation: 0, explicitLeaf: false, paged: false });
+  const liveStateGeneration = useRef(0);
+  const stateReadSequence = useRef(0);
+  const diskPreviewRef = useRef(initialSnapshot?.diskRevision ? initialSnapshot : null);
   const sessionReadSeqRef = useRef(0);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
   const markPromptLanded = useCallback(() => {
@@ -848,15 +870,56 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyLiveUsage]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean }) => {
+  const loadSelectedState = useCallback(async (sid: string) => {
+    const runId = promptRunIdRef.current;
+    const stateGeneration = liveStateGeneration.current;
+    const stateRead = ++stateReadSequence.current;
+    const statusVersion = extensionStatusEventVersion.current;
+    const widgetVersion = extensionWidgetEventVersion.current;
+    const usageRequestId = ++contextUsageRequestIdRef.current;
+    try {
+      const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
+      if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
+      const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
+      if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || endedSessionRef.current === sid
+        || promptRunIdRef.current !== runId || liveStateGeneration.current !== stateGeneration
+        || stateReadSequence.current !== stateRead) return null;
+      const liveState = agentState.state;
+      syncLiveModel(liveState);
+      if (!liveState) {
+        if (!agentState.running) setQueuedMessages({ steering: [], followUp: [] });
+        return agentState;
+      }
+      applyLiveUsage(liveState, sid, runId, usageRequestId);
+      if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
+      if (liveState.extensionStatuses !== undefined && statusVersion === extensionStatusEventVersion.current) setExtensionStatuses(liveState.extensionStatuses ?? []);
+      if (liveState.extensionWidgets !== undefined && widgetVersion === extensionWidgetEventVersion.current) setExtensionWidgets(liveState.extensionWidgets ?? []);
+      if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
+      if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
+      return agentState;
+    } catch (e) {
+      console.error("Failed to load agent state:", e);
+      return null;
+    }
+  }, [applyLiveUsage, syncLiveModel]);
+
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean }) => {
     // Single-flight: concurrent reads for the same session (mount + SSE settle +
     // reconcile) share one request unless the caller forces a fresh read.
-    const flightKey = options?.force ? `force:${sid}` : sid;
+    const flightKey = options?.force ? `force:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
     const inflight = options?.force ? undefined : loadFlightsRef.current.get(flightKey);
-    if (inflight) return await inflight;
+    if (inflight) {
+      await inflight;
+      return includeState ? loadSelectedState(sid) : null;
+    }
   const flight = (async (): Promise<unknown> => {
     let messagesLoaded = false;
     const readSeq = ++sessionReadSeqRef.current;
+    const presentation = presentationRef.current.generation;
+    const cacheEpoch = sessionViewCacheEpoch();
+    const runId = promptRunIdRef.current;
+    const preview = diskPreviewRef.current;
+    const current = () => sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid;
     // pi writes a `!` result held during a run before the run settles: a read
     // started once the run is over has it, and the card that showed it goes.
     const afterRun = !agentRunningRef.current;
@@ -864,8 +927,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading) setLoading(true);
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", tree: "summary" });
       if (options?.force) params.set("force", "1");
+      if (options?.checkDisk && preview?.diskRevision) {
+        params.set("ifDiskRevision", preview.diskRevision);
+        if (preview.leafId) params.set("ifDiskLeaf", preview.leafId);
+      }
+      if (preview?.leafId) params.set("preserveLeaf", preview.leafId);
       const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      if (!current()) return null;
+      if (sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1") {
+        eventConnectionRef.current?.close("rebuilt");
+        eventConnectionRef.current?.maintain(sid);
+      }
+      if (res.status === 204) return null;
       if (res.status === 404) {
+        if (sessionReadSeqRef.current !== readSeq) return null;
         if (showLoading) {
           setData(null);
           setActiveLeafId(null);
@@ -881,7 +956,30 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as SessionData;
-      if (sessionIdRef.current !== sid) return null;
+      if (!current() || d.sessionId !== sid || (lastReadContextRef.current?.seq ?? 0) >= readSeq) return null;
+      if (options?.checkDisk && d.diskRevision) {
+        // A changed, unowned transcript returns only its verified persisted page.
+        d.filePath = dataRef.current?.filePath ?? "";
+        d.tree = [];
+        d.totalActiveMs = 0;
+        d.snapshotRevision = d.diskRevision;
+      }
+      if (d.wrapperRebuilt) {
+        eventConnectionRef.current?.close("rebuilt");
+        eventConnectionRef.current?.maintain(sid);
+      }
+      const ownsPresentation = presentation === presentationRef.current.generation && promptRunIdRef.current === runId;
+      if (!ownsPresentation) return null;
+      const preservePresentation = options?.metadataOnly
+        || (options?.checkDisk && (agentRunningRef.current || bashRunningRef.current || isCompactingRef.current || presentationRef.current.paged || presentationRef.current.explicitLeaf))
+        || (preview?.leafId && d.preservesLeaf !== true && d.leafId !== preview.leafId);
+      if (preservePresentation) {
+        if (!options?.checkDisk) setData((previous) => previous?.sessionId === sid ? {
+          ...previous, tree: d.tree, stats: d.stats, totalActiveMs: d.totalActiveMs, filePath: d.filePath,
+        } : previous);
+        return includeState ? loadSelectedState(sid) : null;
+      }
+      if (preview && !options?.checkDisk) diskPreviewRef.current = null;
       if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
         lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
       }
@@ -910,26 +1008,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         : d);
       setActiveLeafId(d.leafId);
-      if (revisionUnchanged) {
-        // Refresh the cached snapshot with the newest leaf/tree/stats while
-        // preserving the wider loaded window.
-        setSessionViewSnapshot({
-          sessionId: sid,
-          revision: d.snapshotRevision!,
-          messages: messagesRef.current,
-          entryIds: entryIdsRef.current,
-          leafId: d.leafId,
-          oldestEntryId: historyCursorRef.current,
-          hasMore: hasEarlierMessagesRef.current,
-          turnsBefore: earlierTurnCountRef.current,
-          summaryTree: d.tree,
-          thinkingLevel: d.context.thinkingLevel,
-          model: d.context.model,
-          stats: d.stats,
-          totalActiveMs: d.totalActiveMs,
-          loadedEntryIds: entryIdsRef.current,
-        });
-      } else {
+      if (!revisionUnchanged) {
         const previous = { messages: messagesRef.current, entryIds: entryIdsRef.current };
         const next = { messages: persistedMessages, entryIds: d.context.entryIds ?? [] };
         setMessageKeyAliases((aliases) => carryMessageKeys({ ...previous, aliases }, next));
@@ -948,11 +1027,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
       setCurrentThinkingOverride(null);
       setError(null);
-      if (d.treeFormat === "summary" && d.snapshotRevision) {
-        setSessionViewSnapshot({
+      if ((d.treeFormat === "summary" || options?.checkDisk) && d.snapshotRevision && sessionViewCacheEpoch() === cacheEpoch) {
+        lastCacheWriteEpoch.current = cacheEpoch;
+        const snapshot = {
           sessionId: sid,
           revision: d.snapshotRevision,
-          messages: persistedMessages,
+          diskRevision: d.diskRevision ?? undefined,
+          hasBranches: d.hasBranches,
+          toolNames: d.toolNames,
+          messages: d.context.messages,
           entryIds: d.context.entryIds ?? [],
           leafId: d.leafId,
           oldestEntryId: d.context.oldestEntryId,
@@ -964,11 +1047,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           stats: d.stats,
           totalActiveMs: d.totalActiveMs,
           loadedEntryIds: d.context.entryIds ?? [],
-        });
-      }
-      if (d.wrapperRebuilt) {
-        eventConnectionRef.current?.close("rebuilt");
-        eventConnectionRef.current?.maintain(sid);
+        };
+        setSessionViewSnapshot(snapshot);
+        if (options?.checkDisk && d.diskRevision) diskPreviewRef.current = { ...snapshot, savedAt: Date.now() };
       }
       if (!includeState && d.context.thinkingLevel && d.context.thinkingLevel !== "off") {
         setLiveThinkingLevel(asConcreteThinkingLevel(d.context.thinkingLevel));
@@ -979,33 +1060,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading) setLoading(false);
       if (!includeState) return null;
 
-      try {
-        const runId = promptRunIdRef.current;
-        const usageRequestId = ++contextUsageRequestIdRef.current;
-        const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
-        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
-        if (sessionIdRef.current !== sid) return null;
-
-        const liveState = agentState.state;
-        syncLiveModel(liveState);
-        if (liveState) {
-          applyLiveUsage(liveState, sid, runId, usageRequestId);
-          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
-          if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
-          if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
-          if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
-          if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
-        } else if (!agentState.running) {
-          setQueuedMessages({ steering: [], followUp: [] });
-        }
-        return agentState;
-      } catch (e) {
-        console.error("Failed to load agent state:", e);
-        return null;
-      }
+      return await loadSelectedState(sid);
     } catch (e) {
-      setError(String(e));
+      if (current() && !options?.checkDisk && !options?.metadataOnly) setError(String(e));
       return "error";
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
@@ -1016,9 +1073,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (loadFlightsRef.current.get(flightKey) === flight) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
-  }, [applyLiveUsage, setToolPresetState, syncLiveModel]);
+  }, [loadSelectedState, setToolPresetState]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
+    if (before) {
+      presentationRef.current.paged = true;
+      presentationRef.current.generation++;
+    }
+    const generation = presentationRef.current.generation;
     try {
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
       if (leafId) params.set("leafId", leafId);
@@ -1030,7 +1092,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const res = await fetch(url, { signal: options?.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as { context: SessionData["context"] };
-      if (sessionIdRef.current !== sid || options?.signal?.aborted || !sessionHookMountedRef.current) return;
+      if (sessionIdRef.current !== sid || options?.signal?.aborted || !sessionHookMountedRef.current
+        || generation !== presentationRef.current.generation) return;
       setHistoryCursor(d.context.oldestEntryId);
       setHasEarlierMessages(d.context.hasMore);
       setEarlierTurnCount(d.context.turnsBefore ?? 0);
@@ -1614,6 +1677,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         break;
       case "setWidget":
+        extensionWidgetEventVersion.current += 1;
         setExtensionWidgets((prev) => updateExtensionWidgets(
           prev,
           request.widgetKey,
@@ -1947,6 +2011,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     if (endedSessionRef.current) return;
+    if (event.type === "agent_start" || event.type === "agent_end" || event.type === "agent_settled"
+      || event.type === "prompt_done" || event.type === "queue_update" || event.type === "compaction_start"
+      || event.type === "compaction_end" || event.type === "auto_compaction_start" || event.type === "auto_compaction_end"
+      || (event.type === "connected" && event.isStreaming === true)) liveStateGeneration.current++;
     switch (event.type) {
       case "session_ended": {
         const sid = sessionIdRef.current;
@@ -2650,6 +2718,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (bashRunningRef.current) return false;
     const sid = sessionIdRef.current;
     if (!sid) return false;
+    presentationRef.current = { generation: presentationRef.current.generation + 1, explicitLeaf: true, paged: false };
+    diskPreviewRef.current = null;
     try {
       const result = await sendAgentCommand<{ cancelled?: boolean }>(sid, {
         type: "navigate_tree",
@@ -2670,6 +2740,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // appends to. Switching only the view would render the live run under
     // another branch, so the switch waits for the run like the server does.
     if (bashRunningRef.current || agentRunningRef.current || isCompacting) return;
+    presentationRef.current = { generation: presentationRef.current.generation + 1, explicitLeaf: true, paged: false };
+    diskPreviewRef.current = null;
     setActiveLeafId(leafId);
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -3386,13 +3458,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void waitForBashSettlement(sid);
       }
     }
-    if (agentState?.state) {
-      if (agentState.state.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
-      if (agentState.state.systemPrompt !== undefined) setSystemPrompt(agentState.state.systemPrompt ?? null);
-      if (agentState.state.extensionStatuses !== undefined) setExtensionStatuses(agentState.state.extensionStatuses ?? []);
-      if (agentState.state.extensionWidgets !== undefined) setExtensionWidgets(agentState.state.extensionWidgets ?? []);
-      if (agentState.state.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(agentState.state.queuedMessages));
-    }
+    if (agentState?.state?.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
   }, [dispatch, loadTools, waitForBashSettlement, waitForPromptSettlement]);
 
   // Open a released stream again and read what it missed (a run another tab, a
@@ -3456,41 +3522,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     contextUsageAppliedIdRef.current = contextUsageRequestIdRef.current;
     if (session) {
       sessionIdRef.current = session.id;
-      // Snapshot fast path: show the cached history window immediately, then
-      // run the normal forced read in the background as the freshness check.
-      // Only the settled history fields are restored — no streaming, queue, or
-      // run state — and the background read remains authoritative.
-      const cached = getSessionViewSnapshot(session.id);
-      if (cached) {
-        setData({
-          sessionId: session.id,
-          filePath: "",
-          totalActiveMs: cached.totalActiveMs ?? 0,
-          tree: cached.summaryTree as SessionData["tree"],
-          leafId: cached.leafId,
-          context: {
-            messages: cached.messages,
-            entryIds: cached.entryIds,
-            oldestEntryId: cached.oldestEntryId,
-            hasMore: cached.hasMore,
-            turnsBefore: cached.turnsBefore,
-            thinkingLevel: cached.thinkingLevel,
-            model: cached.model,
-          },
-          stats: cached.stats as SessionData["stats"],
-        });
-        setActiveLeafId(cached.leafId);
-        setMessages(cached.messages);
-        setEntryIds(cached.entryIds);
-        setHistoryCursor(cached.oldestEntryId);
-        setHasEarlierMessages(cached.hasMore);
-        setEarlierTurnCount(cached.turnsBefore);
-        setError(null);
-        setLoading(false);
+      const sid = session.id;
+      const applyState = (value: unknown) => {
+        if (sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid) applyLoadedAgentState(sid, value);
+      };
+      if (initialSnapshot?.diskRevision) {
+        if (initialSnapshot.toolNames !== undefined) setToolPresetState(getPresetFromToolNames(initialSnapshot.toolNames));
+        // Runtime hydration belongs to the selected chat and never waits for a
+        // history read. The latter is a cheap conditional check on a warm mount.
+        void loadSelectedState(sid).then(applyState);
+        void loadSession(sid, false, false, { checkDisk: true });
+      } else {
+        void loadSession(sid, !initialSnapshot, true, { force: true }).then(applyState);
       }
-      loadSession(session.id, !cached, true, { force: true }).then((loadedAgentState) => {
-        applyLoadedAgentState(session.id, loadedAgentState);
-      });
     }
     return () => {
       sessionHookMountedRef.current = false;
@@ -3507,7 +3551,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // entry the UI has loaded (paged-in history included).
       const sid = sessionIdRef.current;
       const currentData = dataRef.current;
-      if (sid && currentData && currentData.sessionId === sid && currentData.snapshotRevision) {
+      if (sid && endedSessionRef.current !== sid && currentData && currentData.sessionId === sid && currentData.snapshotRevision
+        && !currentData.diskRevision && !presentationRef.current.paged && lastCacheWriteEpoch.current === sessionViewCacheEpoch()) {
         const existing = getSessionViewSnapshot(sid);
         const entryIds = entryIdsRef.current;
         const coverable = !existing || snapshotCoversLoadedEntries(existing, entryIds);
@@ -3515,6 +3560,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setSessionViewSnapshot({
             sessionId: sid,
             revision: currentData.snapshotRevision,
+            toolNames: currentData.toolNames,
             messages: messagesRef.current,
             entryIds: entryIdsRef.current,
             leafId: activeLeafIdRef.current,
@@ -3544,6 +3590,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const sid = session?.id;
+    if (!sid || !opts.sessionDetailsRequested || !initialSnapshot?.diskRevision || dataRef.current?.tree.length) return;
+    void loadSession(sid, false, false, { metadataOnly: true });
+  }, [session?.id, opts.sessionDetailsRequested, initialSnapshot, loadSession]);
+
+  useEffect(() => {
+    const sid = session?.id;
+    if (!sid || !initialSnapshot?.diskRevision) return;
+    const check = () => {
+      if (document.visibilityState === "visible" && navigator.onLine !== false && diskPreviewRef.current) {
+        void loadSession(sid, false, false, { checkDisk: true });
+      }
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
+    };
+  }, [session?.id, initialSnapshot, loadSession]);
 
   useEffect(() => {
     onSystemPromptChange?.(systemPrompt);
@@ -3605,8 +3673,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const branchSwitchLocked = agentRunning || bashRunning || isCompacting;
   useEffect(() => {
     if (!onBranchDataChange) return;
-    onBranchDataChange(data?.tree ?? [], activeLeafId, handleLeafChange, branchSwitchLocked);
-  }, [data?.tree, activeLeafId, handleLeafChange, branchSwitchLocked, onBranchDataChange]);
+    onBranchDataChange(data?.tree ?? [], activeLeafId, handleLeafChange, branchSwitchLocked, data?.hasBranches);
+  }, [data?.tree, data?.hasBranches, activeLeafId, handleLeafChange, branchSwitchLocked, onBranchDataChange]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;

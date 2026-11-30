@@ -21,6 +21,7 @@ import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
 import { isRecord } from "./is-record";
+import { sessionDiskRevision } from "./session-disk-revision";
 
 export { getAgentDir };
 
@@ -496,7 +497,7 @@ function getPathToIdCache(): Map<string, string> {
 // Safety: cached managers are READ-ONLY views. Any write path must go through
 // a live wrapper or SessionManager.open directly — call openSessionManager
 // with { mutable: true } (bypasses the cache) for those. The fingerprint
-// (size + mtimeMs) invalidates on external appends (TUI writes), and
+// (file identity, size, mtime and ctime) invalidates on external writes, and
 // invalidateSessionManagerCache(filePath) is called on delete/rename.
 // ---------------------------------------------------------------------------
 
@@ -531,8 +532,9 @@ function getSmCache(): Map<string, SmCacheEntry> {
 
 function sessionFileStats(filePath: string): { fingerprint: string; bytes: number } | null {
   try {
-    const stats = statSync(filePath);
-    return { fingerprint: `${stats.size}:${stats.mtimeMs}`, bytes: stats.size };
+    const stats = statSync(filePath, { bigint: true });
+    const fingerprint = sessionDiskRevision(stats);
+    return fingerprint ? { fingerprint, bytes: Number(stats.size) } : null;
   } catch {
     return null;
   }
@@ -597,8 +599,14 @@ export function openSessionManager(
   return sm;
 }
 
+// The metadata poll may use only paths already resolved by ordinary session
+// access. A miss must not open a header or fall back to the catalog scanner.
+export function knownSessionPath(sessionId: string): string | undefined {
+  return getPathCache().get(sessionId);
+}
+
 export async function resolveSessionPath(sessionId: string): Promise<string | null> {
-  const cached = getPathCache().get(sessionId);
+  const cached = knownSessionPath(sessionId);
   if (cached) return cached;
 
   const targetedPath = await findSessionPathById(sessionId);
@@ -786,6 +794,7 @@ export function getSessionSettings(entries: SessionEntry[], leafId?: string | nu
 export interface BuildSessionContextOptions {
   deferThinking?: boolean;
   deferToolResultImages?: boolean;
+  omitInlineImages?: boolean;
   tail?: number;
   excludeLeaf?: boolean;
   /** Session id used to build lazy URLs for historical tool-result images. */
@@ -810,7 +819,8 @@ export function buildSessionContext(
   const messages: AgentMessage[] = [];
   const entryIds: string[] = [];
   for (const entry of sliced) {
-    const m = entryToUiMessage(entry, options);
+    const message = entryToUiMessage(entry, options);
+    const m = options.omitInlineImages && message ? omitInlineImages(message) : message;
     if (m) {
       messages.push(m);
       entryIds.push(entry.id);
@@ -955,6 +965,16 @@ function base64ImageInfo(block: unknown): { bytes: number; mime?: string } | nul
 
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
   return { bytes: Math.max(0, Math.floor(data.length * 3 / 4) - padding), mime };
+}
+
+function omitInlineImages(message: AgentMessage): AgentMessage {
+  if (!("content" in message) || !Array.isArray(message.content)) return message;
+  return {
+    ...message,
+    content: message.content.map((block) => base64ImageInfo(block)
+      ? { type: "text", text: "[Image omitted from warm preview]" }
+      : block),
+  } as AgentMessage;
 }
 
 function deferToolResultBase64Images(
