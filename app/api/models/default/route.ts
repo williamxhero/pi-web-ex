@@ -8,14 +8,14 @@ import {
   type DefaultPreferencesEdit,
 } from "@/lib/default-preferences";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { resolveVisibleModels } from "@/lib/model-scope";
+import { resolveAvailableModelScope } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { isThinkingLevel } from "@/lib/thinking-levels";
 import { errorCode, errorMessage } from "@/lib/errors";
-import { GLOBAL_MODEL_CONFIGURATION_ERROR, loadGlobalModelDefaults, retryLockedSettings } from "@/lib/global-model-defaults";
+import { GLOBAL_MODEL_CONFIGURATION_ERROR, loadGlobalModelCatalog, projectGlobalModelDefaults, readGlobalModelSettings, retryLockedSettings } from "@/lib/global-model-defaults";
 import { serializeByKey } from "@/lib/key-serializer";
 
 export const dynamic = "force-dynamic";
@@ -65,7 +65,7 @@ export async function PUT(req: Request) {
     if (edit.model && edit.thinkingLevel) {
       return Response.json({ error: "Save one global default at a time" }, { status: 400 });
     }
-    return saveDefault(() => saveGlobalDefault(edit));
+    return saveGlobalDefault(edit);
   }
 
   const cwd = resolve(typeof body.cwd === "string" && body.cwd ? body.cwd : process.cwd());
@@ -83,7 +83,7 @@ export async function PUT(req: Request) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
 
-  return saveDefault(async () => {
+  try {
     const agentDir = getAgentDir();
     const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
     const services = await createAgentSessionServices({
@@ -92,39 +92,41 @@ export async function PUT(req: Request) {
       resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
-    const { settingsManager } = services;
-
-    const shadowed = shadowingProjectKeys(settingsManager, edit);
-    if (shadowed.length > 0) {
-      const settingsPath = projectSettingsPath(cwd);
-      return Response.json({
-        error: `${settingsPath} sets ${shadowed.join(", ")} for this project, so a global default would not apply here.`,
-        reason: "project-scope",
-        settingsPath,
-        keys: shadowed,
-      }, { status: 409 });
-    }
-
-    if (edit.model) {
-      // Only a model the selector can offer is a default that actually takes
-      // effect: startup falls back to the first scoped model otherwise.
-      const scope = await resolveVisibleModels(withDeferredProviderModels(services.modelRuntime), settingsManager.getEnabledModels());
-      const { provider, modelId } = edit.model;
-      if (!scope.visible.some((model) => model.provider === provider && model.id === modelId)) {
-        return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
+    const available = edit.model ? await withDeferredProviderModels(services.modelRuntime).getAvailable() : [];
+    return saveDefault(async () => {
+      const settingsManager = SettingsManager.create(cwd, agentDir, {
+        projectTrusted: services.settingsManager.isProjectTrusted(),
+      });
+      const shadowed = shadowingProjectKeys(settingsManager, edit);
+      if (shadowed.length > 0) {
+        const settingsPath = projectSettingsPath(cwd);
+        return Response.json({
+          error: `${settingsPath} sets ${shadowed.join(", ")} for this project, so a global default would not apply here.`,
+          reason: "project-scope",
+          settingsPath,
+          keys: shadowed,
+        }, { status: 409 });
       }
-    }
 
-    await writeDefaultPreferences(settingsManager, edit);
-    return saved(edit);
-  });
+      if (edit.model) {
+        const scope = await resolveAvailableModelScope(available, settingsManager.getEnabledModels());
+        const { provider, modelId } = edit.model;
+        if (!scope.visible.some((model) => model.provider === provider && model.id === modelId)) {
+          return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
+        }
+      }
+      await writeDefaultPreferences(settingsManager, edit);
+      return saved(edit);
+    });
+  } catch (error) {
+    return Response.json({ error: errorMessage(error) }, { status: 500 });
+  }
 }
 
 const GLOBAL_DEFAULTS_QUEUE = Symbol.for("pi-web:global-model-defaults");
 
 function saveDefault(operation: () => Promise<Response>) {
-  // Both entry points write the same SDK settings. Order the entire operation,
-  // not just flush(): validation must see the preceding star/model save.
+  // Queue fresh-settings validation and writes, never extension loading.
   return serializeByKey(GLOBAL_DEFAULTS_QUEUE, getAgentDir(), async () => {
     try {
       return await retryLockedSettings(operation);
@@ -135,25 +137,31 @@ function saveDefault(operation: () => Promise<Response>) {
 }
 
 async function saveGlobalDefault(edit: DefaultPreferencesEdit) {
-  const { candidates, startupThinkingLevels } = await loadGlobalModelDefaults();
-  if (edit.model) {
-    const { provider, modelId } = edit.model;
-    if (!candidates.modelList.some(({ provider: candidateProvider, id }) => candidateProvider === provider && id === modelId)) {
-      return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
-    }
-  }
-  if (edit.thinkingLevel && !startupThinkingLevels.includes(edit.thinkingLevel)) {
-    return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
-  }
-  const agentDir = getAgentDir();
   try {
-    const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
-    await writeDefaultPreferences(settingsManager, edit);
-  } catch (error) {
-    if (errorCode(error) === "ELOCKED") throw error;
-    throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+    const catalog = await retryLockedSettings(loadGlobalModelCatalog);
+    return saveDefault(async () => {
+      const settingsManager = readGlobalModelSettings();
+      const { candidates, startupThinkingLevels } = await projectGlobalModelDefaults(catalog, settingsManager);
+      if (edit.model) {
+        const { provider, modelId } = edit.model;
+        if (!candidates.modelList.some((model) => model.provider === provider && model.id === modelId)) {
+          return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
+        }
+      }
+      if (edit.thinkingLevel && !startupThinkingLevels.includes(edit.thinkingLevel)) {
+        return Response.json({ error: "Thinking level is not available for the global startup model" }, { status: 400 });
+      }
+      try {
+        await writeDefaultPreferences(settingsManager, edit);
+      } catch (error) {
+        if (errorCode(error) === "ELOCKED") throw error;
+        throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+      }
+      return saved(edit);
+    });
+  } catch {
+    return Response.json({ error: GLOBAL_MODEL_CONFIGURATION_ERROR }, { status: 500 });
   }
-  return saved(edit);
 }
 
 function saved(edit: DefaultPreferencesEdit) {

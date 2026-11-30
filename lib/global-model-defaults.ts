@@ -3,7 +3,7 @@ import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/
 import { setTimeout as wait } from "node:timers/promises";
 import { errorCode } from "./errors";
 import { getGlobalModelRuntime } from "./model-runtime";
-import { listSelectorModels, resolveVisibleModels, selectInitialModelScope } from "./model-scope";
+import { listSelectorModels, resolveAvailableModelScope, selectInitialModelScope } from "./model-scope";
 import type { ModelsData } from "./models-cache";
 import { resolveSdkStartupFallback } from "./pi-sdk-internals";
 import { SDK_DEFAULT_THINKING_LEVEL } from "./thinking-levels";
@@ -23,48 +23,68 @@ export async function retryLockedSettings<T>(operation: () => Promise<T>): Promi
   }
 }
 
-/** Read and validate against the same installation list, never a chat's catalog. */
-export async function loadGlobalModelDefaults() {
-  try {
-    const agentDir = getAgentDir();
-    const settings = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
-    const loadError = settings.drainErrors().find(({ scope }) => scope === "global");
-    if (loadError) throw loadError.error;
-    const runtime = await getGlobalModelRuntime(settings);
-    if (runtime.getError()) throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+export function readGlobalModelSettings() {
+  const agentDir = getAgentDir();
+  const settings = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+  const error = settings.drainErrors().find(({ scope }) => scope === "global")?.error;
+  if (errorCode(error) === "ELOCKED") throw error;
+  if (error) throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
+  return settings;
+}
 
-    const scope = await resolveVisibleModels(runtime, settings.getEnabledModels());
-    const provider = settings.getDefaultProvider();
-    const modelId = settings.getDefaultModel();
-    const savedDefaultModel = provider && modelId ? { provider, modelId } : null;
-    const savedDefaultThinkingLevel = settings.getDefaultThinkingLevel() ?? null;
-    const initial = selectInitialModelScope(scope, { defaultModel: savedDefaultModel ?? undefined });
-    const fallback = initial.model ? undefined : await resolveSdkStartupFallback(runtime);
-    const model = initial.model ?? fallback?.model;
-    const level = initial.thinkingLevel
-      ?? (model ? settings.getModelThinkingLevel(model.provider, model.id) : undefined)
-      ?? savedDefaultThinkingLevel
-      ?? fallback?.thinkingLevel
-      ?? SDK_DEFAULT_THINKING_LEVEL;
+/** Load the installation list before any settings write is queued. */
+export async function loadGlobalModelCatalog() {
+  try {
+    const runtime = await getGlobalModelRuntime(readGlobalModelSettings());
+    const available = await runtime.getAvailable();
+    if (runtime.getError()) throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
     const providerNames = new Map(runtime.getProviders().map(({ id, name }) => [id, name.trim() || id]));
-    const modelList = listSelectorModels(scope, providerNames);
-    const candidates: ModelsData = {
-      modelList,
-      models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
-      defaultModel: model ? { provider: model.provider, modelId: model.id } : null,
-      defaultThinkingLevel: model ? clampThinkingLevel(model, level) : null,
-      savedDefaultModel,
-      savedDefaultThinkingLevel,
-      thinkingLevels: Object.fromEntries(scope.visible.map((m) => [`${m.provider}:${m.id}`, getSupportedThinkingLevels(m)])),
-      thinkingLevelMaps: Object.fromEntries(scope.visible.flatMap((m) => m.thinkingLevelMap
-        ? [[`${m.provider}:${m.id}`, m.thinkingLevelMap]] : [])),
-      thinkingLevelPins: scope.thinkingLevelPins,
-      ...(scope.warnings.length ? { modelScopeWarnings: scope.warnings } : {}),
-      isScoped: scope.scopedModels.length > 0,
-    };
-    return { candidates, startupThinkingLevels: model ? getSupportedThinkingLevels(model) : [] };
+    // This SDK helper supplies the optional unscoped startup fallback. If a
+    // future SDK moves it, the model list and model saves still work.
+    const fallback = await resolveSdkStartupFallback(runtime).catch(() => undefined);
+    return { available, providerNames, fallback };
   } catch (error) {
     if (errorCode(error) === "ELOCKED") throw error;
     throw new Error(GLOBAL_MODEL_CONFIGURATION_ERROR);
   }
+}
+
+export async function loadGlobalModelDefaults() {
+  const catalog = await loadGlobalModelCatalog();
+  return projectGlobalModelDefaults(catalog, readGlobalModelSettings());
+}
+
+/** Apply the newest settings to the catalog without running extension code. */
+export async function projectGlobalModelDefaults(
+  { available, providerNames, fallback }: Awaited<ReturnType<typeof loadGlobalModelCatalog>>,
+  settings: SettingsManager,
+) {
+  const scope = await resolveAvailableModelScope(available, settings.getEnabledModels());
+  const provider = settings.getDefaultProvider();
+  const modelId = settings.getDefaultModel();
+  const savedDefaultModel = provider && modelId ? { provider, modelId } : null;
+  const savedDefaultThinkingLevel = settings.getDefaultThinkingLevel() ?? null;
+  const initial = selectInitialModelScope(scope, { defaultModel: savedDefaultModel ?? undefined });
+  const model = initial.model ?? fallback?.model;
+  const level = initial.thinkingLevel
+    ?? (model ? settings.getModelThinkingLevel(model.provider, model.id) : undefined)
+    ?? savedDefaultThinkingLevel
+    ?? fallback?.thinkingLevel
+    ?? SDK_DEFAULT_THINKING_LEVEL;
+  const modelList = listSelectorModels(scope, providerNames);
+  const candidates: ModelsData = {
+    modelList,
+    models: Object.fromEntries(modelList.map(({ provider, id, name }) => [`${provider}:${id}`, name])),
+    defaultModel: model ? { provider: model.provider, modelId: model.id } : null,
+    defaultThinkingLevel: model ? clampThinkingLevel(model, level) : null,
+    savedDefaultModel,
+    savedDefaultThinkingLevel,
+    thinkingLevels: Object.fromEntries(scope.visible.map((m) => [`${m.provider}:${m.id}`, getSupportedThinkingLevels(m)])),
+    thinkingLevelMaps: Object.fromEntries(scope.visible.flatMap((m) => m.thinkingLevelMap
+      ? [[`${m.provider}:${m.id}`, m.thinkingLevelMap]] : [])),
+    thinkingLevelPins: scope.thinkingLevelPins,
+    ...(scope.warnings.length ? { modelScopeWarnings: scope.warnings } : {}),
+    isScoped: scope.scopedModels.length > 0,
+  };
+  return { candidates, startupThinkingLevels: model ? getSupportedThinkingLevels(model) : [] };
 }

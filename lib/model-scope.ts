@@ -75,17 +75,24 @@ export async function resolveVisibleModels(
   modelRuntime: ModelRuntime,
   patterns: string[] | undefined,
 ): Promise<ModelScopeResult> {
+  return resolveAvailableModelScope(await modelRuntime.getAvailable(), patterns);
+}
+
+/** Apply the current scope to a list already collected outside the settings write queue. */
+export async function resolveAvailableModelScope(
+  available: readonly Model<Api>[],
+  patterns: string[] | undefined,
+): Promise<ModelScopeResult> {
   const cleaned = (patterns ?? []).map((pattern) => pattern.trim()).filter(Boolean);
   if (cleaned.length === 0) {
     return {
-      visible: await modelRuntime.getAvailable(),
+      visible: available,
       scopedModels: [],
       thinkingLevelPins: {},
       warnings: [],
     };
   }
 
-  const available = await modelRuntime.getAvailable();
   const snapshotRuntime = {
     getAvailable: async () => available,
   } as ModelRuntime;

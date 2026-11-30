@@ -208,8 +208,6 @@ test("a global thinking PUT revalidates after an overlapping chat star changes t
   globalThis[key] = { entered, release, starts: 0 };
   await withExtension("race", `export default async () => {
     const gates = globalThis[Symbol.for("test:default-race-gates")];
-    // The legacy refresh and chat star still run in this fixture’s host.
-    // The isolated read gets its ordering from the host queue, not this gate.
     if (!gates) return;
     const key = ["star", "global"][gates.starts++];
     if (key) { gates.entered[key].resolve(); await gates.release[key].promise; }
@@ -219,15 +217,16 @@ test("a global thinking PUT revalidates after an overlapping chat star changes t
     try {
       await Promise.race([entered.star.promise, pause(2500, "timeout")]).then((result) => assert.notEqual(result, "timeout", "star has entered the real extension factory"));
       general = save({ thinkingLevel: "high" });
-      // Against the unlocked route the global SettingsManager is already reading the old
-      // model. With a shared queue the request cannot get there until the star commits.
-      const first = await Promise.race([entered.global.promise.then(() => "old-context"), pause(600, "queued")]);
+      // Both requests may load extensions independently. Commit the star
+      // while the thinking save still holds the earlier catalog context.
+      const enteredBoth = await Promise.race([entered.global.promise.then(() => true), pause(2500, false)]);
+      assert.equal(enteredBoth, true, "the star's extension factory must not hold the save queue");
       release.star.resolve();
       assert.equal((await star).status, 200);
       assert.equal((await savedSettings()).defaultModel, "second", "star committed before global was unblocked");
       release.global.resolve();
       const response = await general;
-      assert.equal(response.status, 400, `global thinking must reject high for the committed plain model (${first}): ${await response.text()}`);
+      assert.equal(response.status, 400, `global thinking must reject high for the committed plain model: ${await response.text()}`);
       assert.equal((await savedSettings()).defaultThinkingLevel, "off");
     } finally {
       release.star.resolve(); release.global.resolve();
