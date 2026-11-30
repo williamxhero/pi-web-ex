@@ -52,7 +52,7 @@ interface Props {
   openAtHome?: boolean;
   onClose: () => void;
   onSessionReloaded: () => void;
-  onGlobalDefaultsSaved: () => void;
+  globalModelDefaults: React.ComponentProps<typeof GlobalModelDefaultsSettings>;
   quoteSelectionEnabled: boolean;
   onQuoteSelectionChange: (enabled: boolean) => void;
   /** The page's trust status for `cwd`; Settings › MCP reloads when it changes, as after trusting. */
@@ -96,7 +96,7 @@ const QUEUE_MODES = [
   ["all", "settings.queueModeAll"],
 ] as const;
 
-function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, onGlobalDefaultsSaved, visible }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "onGlobalDefaultsSaved"> & { visible: boolean }) {
+function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, globalModelDefaults }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "globalModelDefaults">) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { preference, setThemePreference } = useTheme();
   const { width: chatContentWidth, setWidth: setChatContentWidth, fontSize, setFontSize } = useChatAppearance();
@@ -394,7 +394,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         </div>
       </section>
 
-      <GlobalModelDefaultsSettings visible={visible} onSaved={onGlobalDefaultsSaved} />
+      <GlobalModelDefaultsSettings {...globalModelDefaults} />
 
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("settings.chat")}</h3>
@@ -727,7 +727,7 @@ export function SettingsPanel({
   openAtHome = false,
   onClose: closeSettings,
   onSessionReloaded,
-  onGlobalDefaultsSaved,
+  globalModelDefaults,
   quoteSelectionEnabled,
   onQuoteSelectionChange,
   projectTrust,
@@ -924,7 +924,7 @@ export function SettingsPanel({
             </nav>
           )}
           <ConfigDetailNavigationContext.Provider value={detailNavigation}>
-          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} onGlobalDefaultsSaved={onGlobalDefaultsSaved} visible={section === "general" && phone.level !== "home"} />)}
+          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} globalModelDefaults={globalModelDefaults} />)}
           {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} />)}
           {/* Visited sections stay mounted, so the ones whose answer depends on trust take the page's
               status and load again in place when trusting from Settings › MCP changes it. */}

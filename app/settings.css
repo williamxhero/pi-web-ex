@@ -2003,11 +2003,20 @@
   line-height: 1.5;
 }
 
+.settings-global-default-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
 .settings-global-default-field {
   display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
   gap: 5px;
-  width: min(100%, 360px);
-  margin-bottom: 6px;
+  white-space: nowrap;
   color: var(--text);
   font-size: 12px;
 }

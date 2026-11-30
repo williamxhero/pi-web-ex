@@ -16,7 +16,7 @@ import { closeOwnedBrowser, stopOwnedTree, withAcceptanceCleanup } from './owned
 const root = fileURLToPath(new URL('..', import.meta.url));
 const work = process.argv[2] ? resolve(process.argv[2]) : await mkdtemp(join(tmpdir(), 'pi-web-spec10-'));
 const replay = process.argv[3];
-assert.ok(!replay || ['duplicate-provider-label', 'late-get'].includes(replay), 'Unknown proof case');
+assert.ok(!replay || ['duplicate-provider-label', 'late-get', 'preload'].includes(replay), 'Unknown proof case');
 if (process.argv[2]) await mkdir(work); // Don't overwrite an earlier run's evidence.
 const agent = join(work, 'agent'), project = join(work, 'overridden'), neutral = join(work, 'neutral');
 const projectPi = join(project, '.pi'), home = join(work, 'home');
@@ -143,13 +143,13 @@ await withAcceptanceCleanup(async () => {
       await expect(dialog).toBeVisible({ timeout: 1200 });
     }).toPass({ timeout: 20_000 });
     await dialog.getByRole('button', { name: 'General', exact: true }).click();
-    const group = dialog.getByRole('region', { name: 'Global new-session defaults' });
+    const group = dialog.getByRole('region', { name: 'Global default model' });
     await expect(group).toHaveAttribute('aria-busy', 'false', { timeout: 30_000 });
     return group;
   };
   const closeSettings = (tab) => tab.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close', exact: true }).click();
   const modelSelect = (group) => group.getByRole('combobox', { name: 'Model', exact: true });
-  const thinkingSelect = (group) => group.getByRole('combobox', { name: 'Thinking level' });
+  const thinkingSelect = (group) => group.getByRole('combobox', { name: 'Thinking' });
   const save = async (tab, select, value, status = 200) => {
     await expect(select).toBeEnabled();
     const options = await select.locator('option:not([disabled])').evaluateAll((nodes) => nodes.map((node) => node.value));
@@ -219,9 +219,9 @@ await withAcceptanceCleanup(async () => {
       const group = await openSettings(tab);
       await closeSettings(tab);
       await tab.route(endpoint, delayRead);
-      const visibleGroup = tab.getByRole('region', { name: 'Global new-session defaults' });
+      const visibleGroup = tab.getByRole('region', { name: 'Global default model' });
       await tab.getByRole('button', { name: 'Settings', exact: true }).click();
-      await expect(visibleGroup).toHaveAttribute('aria-busy', 'true');
+      await expect(visibleGroup).toHaveAttribute('aria-busy', 'false');
       assert.equal((await oldSnapshot.promise).savedDefaultModel, null);
       await closeSettings(tab);
       await tab.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -239,6 +239,67 @@ await withAcceptanceCleanup(async () => {
       await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
     }
   }
+  async function preloadedDefaults() {
+    const tab = await context.newPage();
+    const endpoint = `${base}/api/models?scope=global`;
+    const reads = new Set();
+    tab.on('request', (req) => { if (req.url() === endpoint) reads.add(req); });
+    tab.on('requestfinished', (req) => reads.delete(req));
+    tab.on('requestfailed', (req) => reads.delete(req));
+    await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'], defaultProvider: 'alpha', defaultModel: 'deep', defaultThinkingLevel: 'high' });
+    try {
+      const [preloaded] = await Promise.all([
+        tab.waitForResponse((res) => res.url() === endpoint, { timeout: 40_000 }),
+        tab.goto(draftUrl(neutral)),
+      ]);
+      assert.equal(preloaded.status(), 200, 'page fetches defaults before Settings opens');
+      const group = await openSettings(tab);
+      await expect(modelSelect(group)).toHaveValue(modelValue('alpha', 'deep'));
+      await expect(thinkingSelect(group)).toHaveValue('high');
+      for (const width of [1440, 390]) {
+        await tab.setViewportSize({ width, height: 900 });
+        await expect(group).toBeVisible();
+        const [model, thinking] = await Promise.all([modelSelect(group).boundingBox(), thinkingSelect(group).boundingBox()]);
+        assert.ok(model && thinking && Math.abs(model.y - thinking.y) < 2 && model.x < thinking.x, `controls share one row at ${width}px`);
+        assert.ok(thinking.x + thinking.width <= width, `thinking control fits at ${width}px`);
+      }
+      await tab.setViewportSize({ width: 1440, height: 1000 });
+      await closeSettings(tab);
+      // The first open may share the preload or start its own refresh. Let
+      // either settle so the next open starts the request this case delays.
+      await expect.poll(() => reads.size).toBe(0);
+      const deliver = Promise.withResolvers();
+      await tab.route(endpoint, async (route) => {
+        try { await deliver.promise; await route.continue(); } catch { /* tab closed */ }
+      });
+      try {
+        await Promise.all([
+          tab.waitForRequest((req) => req.url() === endpoint, { timeout: 10_000 }),
+          openSettings(tab),
+        ]);
+        await expect(modelSelect(group)).toHaveValue(modelValue('alpha', 'deep'));
+        await expect(thinkingSelect(group)).toHaveValue('high');
+        await expect(modelSelect(group)).toBeEnabled();
+      } finally { deliver.resolve(); }
+      mark('PASS preloaded selections shown on first open and while re-opening with delayed refresh; same row on desktop and phone');
+      for (const [locale, general, heading] of [['zh-CN', '常规', '全局默认模型'], ['zh-TW', '一般', '全域預設模型']]) {
+        await tab.evaluate((language) => localStorage.setItem('pi-locale', language), locale);
+        await tab.reload();
+        await tab.getByRole('button', { name: '設定', exact: true }).or(tab.getByRole('button', { name: '设置', exact: true })).click();
+        const dialog = tab.getByRole('dialog', { name: locale === 'zh-CN' ? '设置' : '設定', exact: true });
+        await dialog.getByRole('button', { name: general, exact: true }).click();
+        const localized = dialog.getByRole('region', { name: heading, exact: true });
+        await expect(localized.getByRole('combobox', { name: '模型', exact: true })).toHaveValue(modelValue('alpha', 'deep'));
+        await expect(localized.getByRole('combobox', { name: '思考', exact: true })).toHaveValue('high');
+      }
+      mark('PASS Simplified and Traditional Chinese labels');
+    } finally {
+      if (tab.url().startsWith(base)) await tab.evaluate(() => localStorage.removeItem('pi-locale'));
+      await tab.close();
+      await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
+    }
+  }
+  if (!replay || replay === 'preload') await preloadedDefaults();
   if (!replay || replay === 'duplicate-provider-label') await duplicateProviderLabel();
   if (!replay || replay === 'late-get') await lateGet();
   if (replay) return;
@@ -338,7 +399,7 @@ await withAcceptanceCleanup(async () => {
     await expect(modelSelect(group)).toBeDisabled();
     await closeSettings(hand);
     await hand.getByRole('button', { name: 'Settings', exact: true }).click();
-    const reopened = hand.getByRole('region', { name: 'Global new-session defaults' });
+    const reopened = hand.getByRole('region', { name: 'Global default model' });
     await expect(reopened).toHaveAttribute('aria-busy', 'true');
     deliver.resolve();
     await expect(thinkingSelect(reopened)).toHaveValue('off');
@@ -453,6 +514,8 @@ await withAcceptanceCleanup(async () => {
     await writeFile(broken, `import { validate } from ${dependencyImport}; ${kind === 'import' ? 'validate(); export default () => {};' : 'export default () => validate();'}`);
     const extensionGroup = await openSettings(restoredPage);
     const error = extensionGroup.getByRole('alert').filter({ hasText: 'Could not load' });
+    await expect(error).toBeVisible();
+    await expect(modelSelect(extensionGroup)).toBeDisabled();
     const failed = await error.isVisible();
     const disabled = await modelSelect(extensionGroup).isDisabled();
     const rendered = await extensionGroup.textContent();
