@@ -11,7 +11,7 @@
 //   active leaf, pagination cursor, summary tree, and display stats. Never
 //   streaming state, queued messages, run state, or SSE objects.
 
-import { getTurnAnchors } from "./message-display";
+import { getTurnAnchors, isHiddenCustomMessage } from "./message-display";
 import type { AgentMessage } from "./types";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
@@ -199,12 +199,15 @@ function fitLatestSuffix(latest: SessionViewSnapshot, budget: number): SessionVi
 	const encoder = new TextEncoder();
 	const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
 	let payload = 0;
+	let hasDisplayableMessage = false;
 	let best: SessionViewSnapshot | null = null;
 	for (let i = messages.length - 1; i > 0; i--) {
 		// The three arrays grow monotonically. Account for UTF-8 bodies,
 		// both copies of the ID, and the commas inside each array.
 		payload += jsonBytes(messages[i]) + 2 * jsonBytes(entryIds[i]) + (i === messages.length - 1 ? 0 : 3);
 		if (payload >= budget) break;
+		hasDisplayableMessage ||= !isHiddenCustomMessage(messages[i]);
+		if (!hasDisplayableMessage) continue;
 		const suffix = messages.slice(i);
 		const metadata = { ...latest, messages: [], entryIds: [], loadedEntryIds: [],
 			oldestEntryId: entryIds[i], hasMore: true, turnsBefore: latest.turnsBefore + totalTurns - count(suffix) };
