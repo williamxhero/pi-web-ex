@@ -16,7 +16,7 @@ import { computeSessionStats } from "@/lib/session-stats";
 import { startServerPerf } from "@/lib/perf";
 import { computeSessionRevision } from "@/lib/session-revision";
 import { readDiskRevision } from "@/lib/session-disk-revision";
-import { readStableLatestPage } from "@/lib/session-disk-snapshot";
+import { readStableLatestPage, readStableRequestedLeaf } from "@/lib/session-disk-snapshot";
 import { NO_STORE } from "@/lib/session-ids-request";
 import type { SessionEntry } from "@/lib/types";
 import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
@@ -173,15 +173,17 @@ export async function GET(
         if (entry.id === preserveLeaf) { preservesLeaf = true; break; }
       }
     }
+    // The SDK can silently skip malformed records even at a stable revision.
+    // Only the strict read-only validator can certify a missing saved leaf.
+    const requestedLeafExists = preserveLeaf && diskRevision && header?.id === id
+      ? (sm.getEntry(preserveLeaf) ? true : await readStableRequestedLeaf(id, preserveLeaf, diskRevision))
+      : undefined;
     const response = NextResponse.json({
       sessionId: id, filePath, info, leafId, tree,
       ...(summaryTree ? { treeFormat: "summary" as const } : {}),
       snapshotRevision, diskRevision, context, stats, totalActiveMs,
       ...(preserveLeaf ? { preservesLeaf } : {}),
-      // Only a stable disk read of this session can establish branch removal.
-      ...(preserveLeaf && diskRevision && header?.id === id
-        ? { requestedLeafExists: Boolean(sm.getEntry(preserveLeaf)) }
-        : {}),
+      ...(requestedLeafExists !== undefined ? { requestedLeafExists } : {}),
       ...(toolNames !== undefined ? { toolNames } : {}),
       ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
     }, { headers: NO_STORE });

@@ -134,6 +134,32 @@ test("a full GET cannot confirm branch removal when the file changes during the 
   assert.notEqual(detail.requestedLeafExists, false);
 });
 
+test("repeated full GETs cannot certify absence in a stationary partial tail", async (t) => {
+  const { id, path, params, manager } = await fixture(t);
+  globalThis.__piSessions.delete(id);
+  await appendFile(path, `{"type":"message","id":"saved-branch","parentId":"${manager.getLeafId()}","message":`);
+  const request = () => new Request(`http://localhost/api/sessions/${id}?tree=summary&preserveLeaf=saved-branch`);
+  const details = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await getDetail(request(), params);
+    assert.equal(response.status, 200);
+    details.push(await response.json());
+  }
+  assert.deepEqual(details.map((detail) => detail.requestedLeafExists), [undefined, undefined]);
+});
+
+test("a full GET still provides a default page for a genuinely absent leaf", async (t) => {
+  const { id, params, manager } = await fixture(t);
+  globalThis.__piSessions.delete(id);
+  const response = await getDetail(new Request(`http://localhost/api/sessions/${id}?tree=summary&preserveLeaf=removed-leaf`), params);
+  assert.equal(response.status, 200);
+  const detail = await response.json();
+  assert.equal(typeof detail.diskRevision, "string");
+  assert.equal(detail.requestedLeafExists, false);
+  assert.equal(detail.leafId, manager.getLeafId());
+  assert.equal(detail.context.messages.at(-1).content, "Initial message");
+});
+
 test("an old cursor cannot prepend an unrelated branch after the branch changed", async (t) => {
   const { id, params, manager } = await fixture(t);
   const root = manager.getLeafId();

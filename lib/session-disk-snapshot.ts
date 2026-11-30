@@ -14,7 +14,18 @@ import type { SessionEntry, SessionHeader } from "./types";
 // and the name that led to it. Parse only complete, current-format transcripts.
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 
-export async function readStableLatestPage(id: string, preserveLeaf?: string): Promise<Response> {
+export function readStableLatestPage(id: string, preserveLeaf?: string): Promise<Response> {
+  return readStableSnapshot(id, preserveLeaf);
+}
+
+// Full detail can consult the same validator without building a second page.
+// Bind the verdict to the exact revision that produced the full detail.
+export async function readStableRequestedLeaf(id: string, leaf: string, diskRevision: string): Promise<boolean | undefined> {
+  const response = await readStableSnapshot(id, leaf, diskRevision);
+  if (response.ok) return (await response.json()).requestedLeafExists;
+}
+
+async function readStableSnapshot(id: string, preserveLeaf?: string, expectedRevision?: string): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   const refusal = (status: number, error: string) => Response.json({ error }, { status, headers });
   const path = await resolveSessionPath(id);
@@ -24,6 +35,7 @@ export async function readStableLatestPage(id: string, preserveLeaf?: string): P
     try {
       const fp = await readDiskRevision(path);
       if (!fp) continue;
+      if (expectedRevision && fp !== expectedRevision) break;
       const file = await open(path, "r");
       try {
         const opened = await file.stat({ bigint: true });
@@ -55,6 +67,12 @@ export async function readStableLatestPage(id: string, preserveLeaf?: string): P
           seen.add(entry.id);
           entries.push(entry);
         }
+        const stillStable = async () => sessionDiskRevision(await file.stat({ bigint: true })) === fp
+          && await readDiskRevision(path) === fp;
+        if (expectedRevision && preserveLeaf) {
+          if (!await stillStable()) continue;
+          return Response.json({ requestedLeafExists: seen.has(preserveLeaf) }, { headers });
+        }
         if (readSideRelation(entries) || entries.some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE)) {
           return refusal(422, "Session requires foreground open");
         }
@@ -74,7 +92,7 @@ export async function readStableLatestPage(id: string, preserveLeaf?: string): P
           }
         }
         const body = JSON.stringify({ sessionId: id, diskRevision: fp, leafId, hasBranches, preservesLeaf, requestedLeafExists: preserveLeaf ? seen.has(preserveLeaf) : undefined, context, toolNames } satisfies LatestSessionPage);
-        if (sessionDiskRevision(await file.stat({ bigint: true })) !== fp || await readDiskRevision(path) !== fp) continue;
+        if (!await stillStable()) continue;
         if (Buffer.byteLength(body) > MAX_HOT_SESSION_BYTES) return refusal(413, "Latest window too large to prewarm");
         return new Response(body, { headers: { ...headers, "Content-Type": "application/json" } });
       } finally {
