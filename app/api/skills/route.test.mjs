@@ -12,7 +12,7 @@ const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
-const { PATCH, DELETE } = await jiti.import("./route.ts");
+const { GET, PUT, PATCH, DELETE } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../lib/allowed-roots.ts");
 
 after(async () => {
@@ -27,6 +27,43 @@ async function writeSkill(dir, name, frontmatter = "") {
   await writeFile(filePath, `---\nname: ${name}\n${frontmatter}description: ${name} skill\n---\n\n# ${name}\n`);
   return filePath;
 }
+
+test("suggestion preference persists by loaded file without editing the skill", async () => {
+  const { trustProject } = await jiti.import("../../../lib/project-trust.ts");
+  for (const project of ["first", "second"]) {
+    const cwd = join(root, project);
+    await writeSkill(join(cwd, ".agents", "skills"), "same-name");
+    allowFileRoot(cwd);
+    trustProject(cwd, agentDir);
+  }
+  const first = join(root, "first");
+  const second = join(root, "second");
+  const read = async (cwd) => (await (await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`))).json()).skills.find((skill) => skill.name === "same-name");
+  const initial = await read(first);
+  assert.equal(initial.showInSuggestions, true);
+  const original = await readFile(initial.filePath, "utf8");
+  const save = (cwd, filePath, showInSuggestions) => PUT(new Request("http://localhost/api/skills", {
+    method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ cwd, filePath, showInSuggestions }),
+  }));
+  assert.equal((await save(first, initial.filePath, false)).status, 200);
+  assert.equal((await read(first)).showInSuggestions, false);
+  assert.equal((await read(second)).showInSuggestions, true);
+  assert.equal((await save(second, initial.filePath, true)).status, 403);
+  assert.equal((await read(first)).showInSuggestions, false);
+  const store = join(agentDir, "pi-web-hidden-skill-suggestions.json");
+  const confirmed = await readFile(store, "utf8");
+  await writeFile(store, "not JSON");
+  try {
+    assert.equal((await save(first, initial.filePath, true)).status, 500);
+    assert.equal(await readFile(store, "utf8"), "not JSON");
+  } finally {
+    await writeFile(store, confirmed);
+  }
+  assert.equal((await read(first)).showInSuggestions, false);
+  assert.equal((await read(first)).disableModelInvocation, initial.disableModelInvocation);
+  assert.equal(await readFile(initial.filePath, "utf8"), original);
+});
 
 function patchSkills(body) {
   return PATCH(new Request("http://localhost/api/skills", {

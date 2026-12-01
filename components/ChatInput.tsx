@@ -1,5 +1,7 @@
 "use client";
 
+import { matchSlashItems } from "@/lib/slash-matcher";
+
 import React, { memo, useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { SkillsResponse } from "@/lib/api-types";
@@ -516,79 +518,6 @@ const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
 
 // How well a query names a command, best first. The literal ranks come before
 // the abbreviation ones, so any spelled-out match outranks every fuzzy one.
-const SLASH_RANK = {
-  exact: 0,
-  prefix: 1,
-  substring: 2,
-  /** Separators dropped: "tospectodone". */
-  compact: 3,
-  /** One letter per segment: "tstd". */
-  initials: 4,
-  compactPrefix: 5,
-  /** Any other subsequence: "todone". */
-  subsequence: 6,
-} as const;
-
-/** No rank: the name does not match, and the palette searches descriptions instead. */
-const SLASH_RANK_NONE = 7;
-
-const SKILL_SLASH_PREFIX = "skill:";
-
-/** What separates the words of a command or skill name. */
-const SLASH_NAME_SEPARATORS = /[\s._:/-]+/;
-
-function compactSlashName(name: string): string {
-  return name.split(SLASH_NAME_SEPARATORS).join("");
-}
-
-function slashNameInitials(name: string): string {
-  return name.split(SLASH_NAME_SEPARATORS).map((part) => part[0] ?? "").join("");
-}
-
-/** Whether every character of `needle` appears in `haystack` in order. */
-function isSubsequence(needle: string, haystack: string): boolean {
-  let matched = 0;
-  for (let i = 0; i < haystack.length && matched < needle.length; i += 1) {
-    if (haystack[i] === needle[matched]) matched += 1;
-  }
-  return matched === needle.length;
-}
-
-/**
- * The abbreviation ranks, so `/tstd`, `/tospectodone` and `/todone` all find
- * `skill:to-spec-to-done`: the query is read as the name's characters without
- * its separators, then as its segments' initials, then as a subsequence of the
- * joined name. A single character is no abbreviation, so it matches nothing
- * here rather than returning every name that happens to hold it. A query that
- * spells the `skill:` prefix is not an abbreviation: the literal ranks above
- * answer it.
- */
-function slashAbbreviationRank(bareName: string, query: string): number {
-  if (query.length < 2) return SLASH_RANK_NONE;
-  if (slashNameInitials(bareName) === query) return SLASH_RANK.initials;
-  const compact = compactSlashName(bareName);
-  if (compact === query) return SLASH_RANK.compact;
-  if (compact.startsWith(query)) return SLASH_RANK.compactPrefix;
-  if (isSubsequence(query, compact)) return SLASH_RANK.subsequence;
-  return SLASH_RANK_NONE;
-}
-
-// The `skill:` namespace is not part of a skill's name: a query without its
-// colon reads as a name fragment, so `/skill` finds `writing-great-skills`
-// rather than every skill, and `/kill` no longer matches them all by substring.
-// Only a query that spells the prefix with its colon compares full names, so
-// `/skill:` still browses every skill and `/skill:to-` still filters by name.
-function slashMatchRank(command: SlashCommandPaletteItem, query: string): number {
-  const name = command.name.toLowerCase();
-  const isSkill = command.source === "skill" && name.startsWith(SKILL_SLASH_PREFIX);
-  const bareName = isSkill ? name.slice(SKILL_SLASH_PREFIX.length) : name;
-  const matchName = isSkill && query.startsWith(SKILL_SLASH_PREFIX) ? name : bareName;
-  if (matchName === query) return SLASH_RANK.exact;
-  if (matchName.startsWith(query)) return SLASH_RANK.prefix;
-  if (matchName.includes(query)) return SLASH_RANK.substring;
-  return slashAbbreviationRank(bareName, query);
-}
-
 function getSlashDescription(command: SlashCommandPaletteItem, t: (key: string) => string): string {
   return command.source === "builtin" ? t(command.description) : command.description ?? "";
 }
@@ -651,11 +580,8 @@ export function filterSlashCommands(
   query: string,
   t: (key: string) => string,
 ): SlashCommandPaletteItem[] {
-  const ranked = commands.map((command) => ({ command, rank: slashMatchRank(command, query) }));
-  const byName = ranked.filter(({ rank }) => rank < SLASH_RANK_NONE);
-  const matches = byName.length > 0
-    ? byName
-    : ranked.filter(({ command }) => getSlashDescription(command, t).toLowerCase().includes(query));
+  const eligible = commands.filter((command) => command.source !== "skill" || command.showInSuggestions !== false);
+  const matches = matchSlashItems(eligible, query, (command) => getSlashDescription(command, t));
   return matches
     .sort((a, b) => a.rank - b.rank
       || SLASH_SOURCE_ORDER[a.command.source] - SLASH_SOURCE_ORDER[b.command.source]
@@ -2214,6 +2140,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
 
+      // Resolve the exact invocation against the unfiltered session inventory,
+      // not the highlighted suggestion (which may be a description match).
+      if (sendShortcut && !isStreaming && !extensionUiOpen && !isComposing) {
+        const typed = /^\/(skill:[^\s]+)(?:\s|$)/.exec(value)?.[1];
+        if (typed && slashCommands?.some((command) => command.source === "skill" && command.name === typed)) {
+          e.preventDefault();
+          setSlashMenuOpen(false);
+          void handleSend();
+          return;
+        }
+      }
+
       if (slashMenuOpen && slashQuery !== null && !extensionUiOpen) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -2238,6 +2176,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (e.key === "Escape") {
           e.preventDefault();
           setSlashMenuOpen(false);
+          slashCommandsRequestedRef.current = false;
           return;
         }
         const selectedCommand = displayedSlashCommands[slashActiveIndex];

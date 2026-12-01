@@ -1,5 +1,6 @@
 "use client";
 
+import { matchSlashItems } from "@/lib/slash-matcher";
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type {
@@ -140,6 +141,9 @@ function SkillDetail({
   skill,
   cwd,
   onToggle,
+  onToggleSuggestions,
+  savingSuggestions,
+  suggestionError,
   toggling,
   saveError,
   deleteError,
@@ -153,6 +157,9 @@ function SkillDetail({
   skill: Skill;
   cwd: string;
   onToggle: (skill: Skill) => void;
+  onToggleSuggestions: (skill: Skill) => void;
+  savingSuggestions: boolean;
+  suggestionError: string | null;
   toggling: boolean;
   saveError: string | null;
   deleteError: string | null;
@@ -234,6 +241,12 @@ function SkillDetail({
               label={enabled ? t("i18n.visibleInPrompt") : t("i18n.hiddenFromPrompt")}
               onChange={() => onToggle(skill)}
             />
+            <ConfigSwitch
+              checked={skill.showInSuggestions !== false}
+              loading={savingSuggestions}
+              label={t("skills.showInSuggestions")}
+              onChange={() => onToggleSuggestions(skill)}
+            />
           </ConfigDetailActions>
         </ConfigDetailHeader>
         <div className="skill-detail-status-row">
@@ -247,6 +260,7 @@ function SkillDetail({
               {saveError}
             </span>
           )}
+          {suggestionError && <span role="alert">{suggestionError}</span>}
           {deleteError && (
             <span role="alert" style={{ fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>
               {deleteError}
@@ -657,6 +671,11 @@ export function SkillsConfig({
   const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("skills", cwd));
   const [toggling, setToggling] = useState<Set<string>>(new Set());
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [skillFilter, setSkillFilter] = useState("");
+  const [suggestionSave, setSuggestionSave] = useState<{ cwd: string; filePath: string; pending: boolean; error: string | null } | null>(null);
+  const suggestionBusy = useRef(false);
+  const liveCwd = useRef(cwd);
+  useLayoutEffect(() => { liveCwd.current = cwd; }, [cwd]);
   // The group switch that is running, and what the last one left undone.
   const [bulkGroup, setBulkGroup] = useState<string | null>(null);
   const [groupStatus, setGroupStatus] = useState<{ group: string; error: string } | null>(null);
@@ -916,6 +935,30 @@ export function SkillsConfig({
     }
   }, [t]);
 
+  const saveSuggestions = async (skill: Skill) => {
+    if (suggestionBusy.current) return;
+    suggestionBusy.current = true;
+    const { filePath } = skill;
+    const showInSuggestions = skill.showInSuggestions === false;
+    setSuggestionSave({ cwd, filePath, pending: true, error: null });
+    try {
+      const response = await fetch("/api/skills", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cwd, filePath, showInSuggestions }),
+      });
+      await readJsonOrThrow(response);
+      if (liveCwd.current === cwd) setSkills((list) => list.map((item) => item.filePath === filePath ? { ...item, showInSuggestions } : item));
+      setSuggestionSave(null);
+    } catch (error) {
+      setSuggestionSave({ cwd, filePath, pending: false, error: `${t("skills.suggestionSaveFailed")}: ${String(error)}` });
+    } finally {
+      suggestionBusy.current = false;
+    }
+  };
+  const query = skillFilter.trim().toLowerCase().replace(/^\//, "").replace(/^skill:/, "");
+  const matchedSkillPaths = query ? new Set(matchSlashItems(skills.map((skill) => ({
+    name: `skill:${skill.name}`, source: "skill", skill,
+  })), query, ({ skill }) => skill.description ?? "").map(({ command }) => command.skill.filePath)) : null;
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
   const bulkBusy = loading || toggling.size > 0 || updatingSkill !== null;
 
@@ -941,6 +984,8 @@ export function SkillsConfig({
                 <div className="config-sidebar-message is-empty">
                    {t("i18n.noSkills")}
                 </div>
+              ) : matchedSkillPaths?.size === 0 ? (
+                <div className="config-sidebar-message is-empty">{t("skills.noSearchMatches")}</div>
               ) : (
                 (() => {
                   const groups: { label: string; skills: typeof skills }[] = [];
@@ -1016,6 +1061,8 @@ export function SkillsConfig({
                   };
                   return groups.map(
                     ({ label: grpLabel, skills: grpSkills }) => {
+                      const rows = orderSkillsByDormancy(grpSkills).filter((skill) => !matchedSkillPaths || matchedSkillPaths.has(skill.filePath));
+                      if (!rows.length) return null;
                       const visible = grpSkills.filter((skill) => !skill.disableModelInvocation).length;
                       const allVisible = visible === grpSkills.length;
                       return (
@@ -1035,7 +1082,7 @@ export function SkillsConfig({
                             {grpLabel}
                           </ConfigSidebarGroupLabel>
                           {groupStatus?.group === grpLabel && <ConfigSidebarGroupStatus error={groupStatus.error} />}
-                          {orderSkillsByDormancy(grpSkills).map(renderSkillRow)}
+                          {rows.map(renderSkillRow)}
                         </div>
                       );
                     },
@@ -1081,6 +1128,9 @@ export function SkillsConfig({
                 skill={selectedSkill}
                 cwd={cwd}
                 onToggle={toggle}
+                onToggleSuggestions={(skill) => void saveSuggestions(skill)}
+                savingSuggestions={suggestionSave?.pending === true}
+                suggestionError={suggestionSave?.cwd === cwd && suggestionSave.filePath === selectedSkill.filePath ? suggestionSave.error : null}
                 toggling={toggling.has(selectedSkill.filePath)}
                 saveError={saveError}
                 deleteError={deleteError}
@@ -1126,6 +1176,7 @@ export function SkillsConfig({
             )}
         >
           {!embedded && <ConfigButton onClick={onClose}>{t("i18n.close")}</ConfigButton>}
+          <input type="search" aria-label={t("skills.filter")} placeholder={t("skills.filter")} value={skillFilter} onChange={(event) => setSkillFilter(event.target.value)} />
           {!addMode && selectedSkill && (
             <ConfigButton
               variant="danger"

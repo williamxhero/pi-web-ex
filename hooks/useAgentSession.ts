@@ -194,6 +194,7 @@ export interface SlashCommandInfo {
   name: string;
   description?: string;
   source: "extension" | "prompt" | "skill";
+  showInSuggestions?: boolean;
   sourceInfo?: {
     path: string;
     source: string;

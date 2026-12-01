@@ -93,6 +93,7 @@ export interface SkillUpdateResult {
 }
 
 export interface SkillInfo {
+  showInSuggestions?: boolean;
   name: string;
   description: string;
   filePath: string;

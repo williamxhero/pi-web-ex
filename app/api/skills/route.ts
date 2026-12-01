@@ -10,6 +10,7 @@ import { removeSkillFiles } from "@/lib/skill-removal";
 import { cwdAccessRefusal, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { errorMessage } from "@/lib/errors";
+import { saveSkillSuggestionVisibility } from "@/lib/skill-suggestion-preferences";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,26 @@ export async function GET(req: Request) {
     return NextResponse.json(await loadSkillsWithInstallInfo(cwd));
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
+  }
+}
+
+export async function PUT(req: Request) {
+  if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  if (!hasJsonContentType(req)) return NextResponse.json({ error: "Expected JSON" }, { status: 415 });
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body.cwd !== "string" || typeof body.filePath !== "string" || typeof body.showInSuggestions !== "boolean") {
+    return NextResponse.json({ error: "cwd, filePath and showInSuggestions required" }, { status: 400 });
+  }
+  try {
+    const refused = await cwdAccessRefusal(body.cwd);
+    if (refused) return refused;
+    const { skills } = await loadSkillsWithInstallInfo(body.cwd);
+    const skill = skills.find(({ filePath }) => filePath === body.filePath);
+    if (!skill) return NextResponse.json({ error: "Skill not loaded" }, { status: 403 });
+    saveSkillSuggestionVisibility(skill.filePath, body.showInSuggestions);
+    return NextResponse.json({ showInSuggestions: body.showInSuggestions });
+  } catch (error) {
+    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
   }
 }
 

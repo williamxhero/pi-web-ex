@@ -30,6 +30,7 @@ import { realPathOrResolved } from "./paths";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
+import { skillSuggestionVisibility } from "./skill-suggestion-preferences";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type {
@@ -2039,7 +2040,11 @@ export class AgentSessionWrapper {
       }
 
       case "get_commands": {
-        const commands: SlashCommandInfo[] = [];
+        const commands: (SlashCommandInfo & { showInSuggestions?: boolean })[] = [];
+        let visible = (_file: string) => true;
+        try { visible = skillSuggestionVisibility(); } catch (error) {
+          console.warn("[pi-web] could not read skill suggestion preferences", error);
+        }
         for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
           commands.push({
             name: registered.invocationName,
@@ -2062,6 +2067,7 @@ export class AgentSessionWrapper {
             description: skill.description,
             source: "skill",
             sourceInfo: skill.sourceInfo,
+            showInSuggestions: visible(skill.filePath),
           });
         }
         return { commands };

@@ -100,6 +100,18 @@ test("the skill namespace counts only when the query spells its colon", () => {
   ]);
 });
 
+test("hidden skills never enter matching or prevent visible description fallback", () => {
+  const inventory = [
+    { name: "skill:alpha-beta", source: "skill", showInSuggestions: false },
+    { name: "skill:guide", source: "skill", description: "alpha examples" },
+    { name: "copy", source: "builtin", description: "Copy a message", showInSuggestions: false },
+  ];
+  assert.deepEqual(names(filterSlashCommands(inventory, "", t)), ["copy", "skill:guide"]);
+  assert.deepEqual(names(filterSlashCommands(inventory, "alpha", t)), ["skill:guide"]);
+  assert.deepEqual(names(filterSlashCommands(inventory, "ab", t)), []);
+  assert.deepEqual(names(filterSlashCommands(inventory, "skill:alpha-beta", t)), []);
+});
+
 test("an empty query lists everything by source, then name", () => {
   assert.deepEqual(names(filterSlashCommands(commands, "", t)), [
     "compact",

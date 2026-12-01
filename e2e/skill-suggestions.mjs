@@ -1,0 +1,213 @@
+// Ticket #20 / SPEC #12. Run: node e2e/skill-suggestions.mjs [new-evidence-dir]
+import './spec-10-windows-hide.cjs';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect as playwrightExpect } from 'playwright/test';
+import { closeOwnedBrowser, stopOwnedTree, withAcceptanceCleanup } from './owned-process.mjs';
+
+const expect = playwrightExpect.configure({ timeout: 45_000 });
+const root = fileURLToPath(new URL('..', import.meta.url));
+const work = process.argv[2] ? resolve(process.argv[2]) : await mkdtemp(join(tmpdir(), 'pi-web-spec12-'));
+if (process.argv[2]) await mkdir(work); // Don't overwrite an earlier run's evidence.
+const agent = join(work, 'agent'), project = join(work, 'overridden'), neutral = join(work, 'neutral');
+const projectPi = join(project, '.pi'), home = join(work, 'home');
+for (const p of [agent, join(projectPi, 'extensions'), neutral, home]) await mkdir(p, { recursive: true });
+const settings = join(agent, 'settings.json'), models = join(agent, 'models.json');
+const writeJson = (path, value) => writeFile(path, JSON.stringify(value, null, 2));
+const disk = async () => JSON.parse(await readFile(settings, 'utf8'));
+const modelValue = (provider, id) => JSON.stringify([provider, id]);
+const pinnedProject = { defaultProvider: 'alpha', defaultModel: 'deep', defaultThinkingLevel: 'medium', enabledModels: ['project-only/*', 'alpha/deep:low'] };
+await writeJson(join(projectPi, 'settings.json'), pinnedProject);
+await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
+for (const [dir, name, description, marker] of [
+  [agent, 'zulu-guide', 'Examples for skill:alpha-beta with orchard', 'GUIDE_MARKER'],
+  [projectPi, 'alpha-beta', 'Manage the orchard', 'ALPHA_MARKER'],
+  [projectPi, 'alpha-start', 'Prepare the orchard', 'START_MARKER'],
+]) {
+  const folder = join(dir, 'skills', name);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, 'SKILL.md'), `---\nname: ${name}\ndescription: '${description}'\n${name === 'alpha-beta' ? 'disable-model-invocation: true\n' : ''}---\n
+${marker}\n`);
+}
+const nextLog = createWriteStream(join(work, 'next.log'));
+const events = createWriteStream(join(work, 'proof.log'));
+const mark = (message) => { console.log(message); events.write(`${message}\n`); };
+let server, browser, base;
+const prompts = [];
+const modelServer = createServer(async (req, res) => {
+  try {
+    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(req.headers.authorization, 'Bearer local-fixture-only');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { model, messages, reasoning_effort } = JSON.parse(raw);
+    const content = messages.findLast((message) => message.role === 'user').content;
+    prompts.push({ model, content, reasoning_effort });
+    mark(`provider request: ${JSON.stringify(prompts.at(-1))}`);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [delta, finish_reason] of [[{ role: 'assistant', content: `Fixture reply ${prompts.length}` }, null], [{}, 'stop']]) {
+      res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+  } catch (error) {
+    mark(`provider error: ${error.stack}`);
+    res.writeHead(500).end();
+  }
+});
+async function portOf(http) {
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const port = http.address().port;
+  assert.notEqual(port, 30141);
+  return port;
+}
+function closeHttp(http) {
+  return new Promise((done, fail) => { http.close((error) => error ? fail(error) : done()); http.closeAllConnections(); });
+}
+async function api(path, body) {
+  const response = await fetch(`${base}${path}`, {
+    signal: AbortSignal.timeout(20000),
+    ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(body) } : {}),
+  });
+  const data = await response.text();
+  assert.ok(response.ok, `${path}: ${response.status} ${data.slice(0, 800)}`);
+  return JSON.parse(data);
+}
+
+await withAcceptanceCleanup(async () => {
+  mark(`evidence=${work} node=${process.version}`);
+  const providerPort = await portOf(modelServer);
+  const provider = (name, id, reasoning = false, apiKey = 'local-fixture-only') => ({
+    name, baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey,
+    models: [{ id, name: 'Same model name', reasoning }],
+  });
+  const providers = { alpha: provider('Alpha local', 'deep', true), beta: provider('Beta local', 'plain'), excluded: provider('Out of scope', 'excluded'), locked: provider('No key', 'locked', true, '$PI_WEB_FIXTURE_NO_KEY') };
+  await writeJson(models, { providers });
+  await writeFile(join(projectPi, 'extensions', 'models.ts'), `export default pi => pi.registerProvider('project-only', ${JSON.stringify(provider('Project local', 'project-model'))});`);
+  const probe = createServer();
+  const port = await portOf(probe);
+  await closeHttp(probe);
+  base = `http://127.0.0.1:${port}`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
+  const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
+  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '-H', '127.0.0.1', '-p', String(port)];
+  server = spawn(process.execPath, args, {
+    cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...env, USERPROFILE: home, HOME: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', NODE_OPTIONS: `--require "${hide}"` },
+  });
+  server.stdout.pipe(nextLog, { end: false });
+  server.stderr.pipe(nextLog, { end: false });
+  mark(`server=${server.pid} ${JSON.stringify(args)} provider=${providerPort}`);
+  let lastReadyError;
+  const readyBy = Date.now() + 70_000;
+  while (true) {
+    assert.equal(server.exitCode, null, 'Next exited before readiness; see next.log');
+    try {
+      assert.deepEqual((await api('/api/sessions')).sessions, []);
+      break;
+    } catch (error) { lastReadyError = error; }
+    if (Date.now() >= readyBy) throw new Error('Next readiness timed out; see next.log', { cause: lastReadyError });
+    await delay(350);
+  }
+  for (const cwd of [project, neutral]) await api('/api/cwd/validate', { cwd });
+  assert.equal((await api('/api/project-trust', { cwd: project })).trusted, true);
+
+
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PI_WEB_TEST_CHROMIUM || undefined, args: ['--disable-background-networking'] });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' });
+  // The UI is real; never send requests to third-party origins in this proof.
+  await context.route((url) => url.origin !== base, (route) => route.abort());
+  const page = await context.newPage();
+  page.setDefaultTimeout(30_000);
+  const openSettings = async (tab) => {
+    const trigger = tab.getByRole('button', { name: 'Settings', exact: true });
+    const dialog = tab.getByRole('dialog', { name: 'Settings' });
+    // Next dev can paint the server-rendered toolbar before click handlers attach.
+    await expect(async () => {
+      if (!await dialog.isVisible()) await trigger.click({ timeout: 2500 });
+      await expect(dialog).toBeVisible({ timeout: 1200 });
+    }).toPass({ timeout: 20_000 });
+    await dialog.getByRole('button', { name: 'Skills', exact: true }).click();
+    return dialog;
+  };
+  const closeSettings = (tab) => tab.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close', exact: true }).click();
+
+  await page.goto(`${base}/?cwd=${encodeURIComponent(project)}`, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  const composer = page.locator('textarea.chat-input-textarea');
+  await composer.fill('start fixture session');
+  const created = page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === `${base}/api/agent/new`, { timeout: 60_000 });
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  const createdResponse = await created;
+  assert.equal(createdResponse.status(), 200, await createdResponse.text());
+  await expect(page.getByText('Fixture reply 1', { exact: true })).toBeVisible();
+  let dialog = await openSettings(page);
+  const row = (name) => dialog.getByRole('button', { name, exact: true });
+  await row('alpha-beta').click();
+  const toggle = () => dialog.getByRole('switch', { name: 'Show in slash command suggestions' });
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
+  await toggle().click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await page.route('**/api/skills', (route) => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 500, json: { error: 'fixture write failure' } }) : route.fallback());
+  await toggle().click();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'fixture write failure' })).toBeVisible();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await page.unroute('**/api/skills');
+  const filter = dialog.getByRole('searchbox', { name: 'Filter skills' });
+  for (const query of ['alpha-beta', '/alpha-beta', 'skill:alpha-beta', '/skill:alpha-beta', 'ab']) {
+    await filter.fill(query);
+    await expect(row('alpha-beta')).toBeVisible();
+  }
+  await filter.fill('orchard');
+  await expect(row('alpha-beta')).toBeVisible();
+  await expect(row('zulu-guide')).toBeVisible();
+  await filter.fill('nonexistent-fixture-query');
+  await expect(dialog.getByText('No matching skills')).toBeVisible();
+  await expect(dialog.getByText('ALPHA_MARKER', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Delete skill', exact: true })).toBeEnabled();
+  await filter.clear();
+  await expect(row('alpha-start')).toBeVisible();
+  await expect(row('zulu-guide')).toBeVisible();
+  await closeSettings(page);
+  for (const [index, suffix] of ['', ' fixture arguments'].entries()) {
+    const command = '/skill:alpha-beta';
+    await composer.fill(command);
+    const fallback = page.getByRole('button', { name: /^\/skill:zulu-guide / });
+    await expect(fallback).toBeVisible();
+    await expect(page.getByText(/Slash commands · 1 match/)).toBeVisible();
+    if (suffix) {
+      await composer.fill(command + suffix);
+      await composer.press('Home');
+      for (const _ of command) await composer.press('ArrowRight');
+      await expect(fallback).toBeVisible();
+    }
+    await composer.press('Enter');
+    await expect(page.getByText(`Fixture reply ${index + 2}`, { exact: true })).toBeVisible();
+    const user = JSON.stringify(prompts.at(-1).content);
+    assert.match(user, /ALPHA_MARKER/);
+    assert.doesNotMatch(user, /GUIDE_MARKER/);
+    if (suffix) assert.ok(user.includes(suffix.trim()));
+  }
+  await page.reload();
+  dialog = await openSettings(page);
+  await row('alpha-beta').click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await page.screenshot({ path: join(work, 'skill-suggestions.png') });
+  mark('PASS skill suggestions browser acceptance');
+}, async () => {
+  try { if (browser) await closeOwnedBrowser(browser); }
+  finally {
+    if (server) await stopOwnedTree(server, nextLog);
+    await closeHttp(modelServer);
+    nextLog.end();
+    events.end();
+  }
+});
