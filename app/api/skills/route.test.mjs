@@ -51,12 +51,24 @@ test("suggestion preference persists by loaded file without editing the skill", 
   assert.equal((await read(second)).showInSuggestions, true);
   assert.equal((await save(second, initial.filePath, true)).status, 403);
   assert.equal((await read(first)).showInSuggestions, false);
-  const store = join(agentDir, "pi-web-hidden-skill-suggestions.json");
+  const store = join(agentDir, "pi-web-session-state.json");
   const confirmed = await readFile(store, "utf8");
+  assert.deepEqual(JSON.parse(confirmed).hiddenSkillSuggestions, [await (await import("node:fs/promises")).realpath(initial.filePath)]);
+  const future = { ...JSON.parse(confirmed), future: { keep: true } };
+  await writeFile(store, JSON.stringify(future));
+  assert.equal((await save(first, initial.filePath, true)).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(store, "utf8")).future, future.future);
+  assert.equal((await save(first, initial.filePath, false)).status, 200);
+  await writeFile(store, JSON.stringify({ ...future, hiddenSkillSuggestions: [42] }));
+  assert.equal((await read(first)).showInSuggestions, false);
+  assert.equal((await save(first, initial.filePath, true)).status, 500);
+  assert.equal((await patchSkills({ cwd: first, filePath: initial.filePath, disableModelInvocation: initial.disableModelInvocation })).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(store, "utf8")).hiddenSkillSuggestions, [42]);
   await writeFile(store, "not JSON");
   try {
     assert.equal((await save(first, initial.filePath, true)).status, 500);
     assert.equal(await readFile(store, "utf8"), "not JSON");
+    assert.equal((await read(first)).showInSuggestions, false);
   } finally {
     await writeFile(store, confirmed);
   }

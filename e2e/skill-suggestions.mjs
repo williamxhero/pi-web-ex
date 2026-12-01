@@ -1,4 +1,5 @@
-// Ticket #20 / SPEC #12. Run: node e2e/skill-suggestions.mjs [new-evidence-dir]
+// Ticket #20 / SPEC #12. Build first with next build --webpack in this worktree.
+// Run headlessly on loopback: node e2e/skill-suggestions.mjs [new-evidence-dir]
 import './spec-10-windows-hide.cjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -22,8 +23,6 @@ const projectPi = join(project, '.pi'), home = join(work, 'home');
 for (const p of [agent, join(projectPi, 'extensions'), neutral, home]) await mkdir(p, { recursive: true });
 const settings = join(agent, 'settings.json'), models = join(agent, 'models.json');
 const writeJson = (path, value) => writeFile(path, JSON.stringify(value, null, 2));
-const disk = async () => JSON.parse(await readFile(settings, 'utf8'));
-const modelValue = (provider, id) => JSON.stringify([provider, id]);
 const pinnedProject = { defaultProvider: 'alpha', defaultModel: 'deep', defaultThinkingLevel: 'medium', enabledModels: ['project-only/*', 'alpha/deep:low'] };
 await writeJson(join(projectPi, 'settings.json'), pinnedProject);
 await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
@@ -37,6 +36,10 @@ for (const [dir, name, description, marker] of [
   await writeFile(join(folder, 'SKILL.md'), `---\nname: ${name}\ndescription: '${description}'\n${name === 'alpha-beta' ? 'disable-model-invocation: true\n' : ''}---\n
 ${marker}\n`);
 }
+const discovered = join(work, 'discovered', 'SKILL.md');
+await mkdir(join(work, 'discovered'));
+await writeFile(discovered, "---\nname: discovered\ndescription: Session extension fixture\n---\nDISCOVERED_MARKER\n");
+await writeFile(join(projectPi, 'extensions', 'discover.ts'), `export default pi => pi.on('resources_discover', () => ({ skillPaths: [${JSON.stringify(discovered)}] }));`);
 const nextLog = createWriteStream(join(work, 'next.log'));
 const events = createWriteStream(join(work, 'proof.log'));
 const mark = (message) => { console.log(message); events.write(`${message}\n`); };
@@ -98,7 +101,7 @@ await withAcceptanceCleanup(async () => {
   base = `http://127.0.0.1:${port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
   const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
-  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '--webpack', '-H', '127.0.0.1', '-p', String(port)];
+  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', String(port)];
   server = spawn(process.execPath, args, {
     cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...env, USERPROFILE: home, HOME: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', NODE_OPTIONS: `--require "${hide}"` },
@@ -166,19 +169,45 @@ await withAcceptanceCleanup(async () => {
     await filter.fill(query);
     await expect(row('alpha-beta')).toBeVisible();
   }
+  const groupedRows = () => dialog.locator('.config-sidebar-group').evaluateAll((groups) => groups.map((group) => ({
+    label: group.querySelector('.config-sidebar-group-label-text').textContent.trim(),
+    rows: [...group.querySelectorAll('button.config-sidebar-item')].map((button) => button.textContent.trim()),
+  })).filter((group) => group.rows.length));
+  await filter.clear();
+  const originalGroups = await groupedRows();
+  const orchard = new Set(['alpha-beta', 'alpha-start', 'zulu-guide']);
+  const expectedGroups = originalGroups.map(({ label, rows }) => ({ label, rows: rows.filter((name) => orchard.has(name)) })).filter(({ rows }) => rows.length);
+  assert.equal(expectedGroups.flatMap(({ rows }) => rows).length, 3);
+  assert.ok(expectedGroups.length > 1, 'fixture spans project and global groups');
   await filter.fill('orchard');
+  await expect.poll(groupedRows).toEqual(expectedGroups);
   await expect(row('alpha-beta')).toBeVisible();
   await expect(row('zulu-guide')).toBeVisible();
   await filter.fill('nonexistent-fixture-query');
   await expect(dialog.getByText('No matching skills')).toBeVisible();
   await expect(dialog.getByText('ALPHA_MARKER', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Delete skill', exact: true })).toBeEnabled();
+  let deletePath;
+  await page.route('**/api/skills', (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    deletePath = route.request().postDataJSON().filePath;
+    return route.fulfill({ status: 409, json: { error: 'intercepted without deletion' } });
+  });
+  await dialog.getByRole('button', { name: 'Delete skill', exact: true }).click();
+  await expect.poll(() => deletePath).toBe(join(projectPi, 'skills', 'alpha-beta', 'SKILL.md'));
+  await page.unroute('**/api/skills');
+  await filter.clear();
+  await expect.poll(groupedRows).toEqual(originalGroups);
+  await filter.fill('Session extension fixture');
+  await row('discovered').click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
+  await toggle().click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
   await filter.clear();
   await expect(row('alpha-start')).toBeVisible();
   await expect(row('zulu-guide')).toBeVisible();
   await closeSettings(page);
-  for (const [index, suffix] of ['', ' fixture arguments'].entries()) {
-    const command = '/skill:alpha-beta';
+  for (const [index, [prefix, suffix]] of [['', ''], ['', ' fixture arguments'], ['  ', ''], ['  ', ' fixture arguments']].entries()) {
+    const command = prefix + '/skill:alpha-beta';
     await composer.fill(command);
     const fallback = page.getByRole('button', { name: /^\/skill:zulu-guide / });
     await expect(fallback).toBeVisible();
@@ -189,7 +218,9 @@ await withAcceptanceCleanup(async () => {
       for (const _ of command) await composer.press('ArrowRight');
       await expect(fallback).toBeVisible();
     }
+    const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().startsWith(`${base}/api/agent/`) && request.postDataJSON()?.type === 'prompt');
     await composer.press('Enter');
+    assert.equal((await sent).postDataJSON().message, (command + suffix).trim());
     await expect(page.getByText(`Fixture reply ${index + 2}`, { exact: true })).toBeVisible();
     const user = JSON.stringify(prompts.at(-1).content);
     assert.match(user, /ALPHA_MARKER/);

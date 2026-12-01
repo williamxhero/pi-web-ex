@@ -29,6 +29,7 @@ npm run dev
 | 自动续跑开关 | 加载 [loop-to-done 扩展](https://github.com/williamxhero/pi-extension/blob/main/extensions/loop-to-done/README.md)后，在顶部「系统」「工具」右侧点击「自动续跑」即可开启当前会话的续跑，再点一次关闭。关闭不会打断正在生成的回复。 |
 | 插件设置 | 打开「设置 › 插件」选中插件，直接在详情页改它的配置：开关、滑块、输入框、下拉，可存到全局或本项目的 `.pi`。界面由插件的描述文件决定（插件自带 `pi.config.json`、`~/.pi/agent/plugin-configs/`、或本库自带的 [`plugin-configs/`](plugin-configs)），见 [格式说明](docs/plugin-config.md)。包与散装扩展同一套机制；本库已带 pi-image-slim、pi-condense、visual-explainer、loop-to-done 四份描述；项目没覆盖的键会显示全局的值并标「继承全局」。 |
 | 受管后台任务 | 独立开发任务通过内置 `Agent` 登记在父会话家族：父会话回复后仍显示运行状态，刷新后可从 **Agents** 打开实时输出并停止；派发失败时不要另启一份 Pi。Windows 自动化命令不开控制台、不抢焦点。参见[受管委托与 Windows 自动化指南](docs/agents/subagents.md#managed-delegation-operator-and-agent-guide)。 |
+| 技能建议与筛选 | 在「设置 → 技能」中可按技能文件关闭斜杠命令建议；这不影响模型提示词可见性，仍可手动输入完整的 `/skill:名称` 执行。技能页底部的筛选框支持按名称、缩写或描述查找，包括已隐藏的技能和当前会话发现的扩展技能。 |
 | 输入框命令面板 | 在已写好的草稿里任意词首输入 `/` 即可选命令，面板按 `/` 后的文字过滤，选中只替换该命令词；路径、网址、分数和 `!` shell 行里的 `/` 不触发。取名可用缩写：`/tstd`（每段首字母）、`/tospectodone`（去掉连字符）或 `/todone`（跳字）都能找到 `to-spec-to-done`；命中多个时全部列出，字面匹配仍排在缩写之前。技能名前的 `skill:` 只算命名空间：`/skill` 只找名字里含 skill 的技能，写全 `/skill:` 才列出全部技能。 |
 | 删除技能 | 在「设置 › 技能」选中技能后点底部「删除技能」。只删 pi 技能目录里的技能；包、插件和设置路径里的技能会说明原因并保留文件。 |
 

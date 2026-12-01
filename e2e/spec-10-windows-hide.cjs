@@ -1,5 +1,5 @@
-// Loaded only by the isolated proof and its Node descendants. Next dev forks
-// its serving process, and Playwright spawns Chromium without windowsHide.
+// Loaded only by isolated proofs and their Node descendants. Next can fork
+// workers, and Playwright spawns Chromium without windowsHide.
 if (process.platform === 'win32') {
   const cp = process.getBuiltinModule('node:child_process');
   const launch = (fn) => function (file, args, options) {

@@ -94,6 +94,8 @@ export interface SkillUpdateResult {
 
 export interface SkillInfo {
   showInSuggestions?: boolean;
+  /** Discovered only in a live session; not managed by the static skills editor. */
+  sessionOnly?: boolean;
   name: string;
   description: string;
   filePath: string;

@@ -115,7 +115,7 @@ export const enLocale: LocalePlugin = {
     "skills.showInSuggestions": "Show in slash command suggestions",
     "skills.filter": "Filter skills",
     "skills.noSearchMatches": "No matching skills",
-    "skills.suggestionSaveFailed": "Could not save suggestion visibility",
+    "skills.suggestionSaveFailed": "Could not save suggestion visibility: {error}",
     "skills.deleting": "Deleting…",
     "plugins.groupSwitchOff": "Enable every {group} package",
     "plugins.groupSwitchOn": "Disable every {group} package. A package with resource filters stays on, since disabling it removes them; use its own switch.",

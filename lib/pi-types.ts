@@ -78,7 +78,9 @@ interface PromptTemplateLike {
 interface SkillLike {
   name: string;
   filePath: string;
-  description?: string;
+  baseDir: string;
+  disableModelInvocation: boolean;
+  description: string;
   sourceInfo: SlashCommandInfo["sourceInfo"];
 }
 

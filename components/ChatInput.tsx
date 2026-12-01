@@ -2143,7 +2143,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       // Resolve the exact invocation against the unfiltered session inventory,
       // not the highlighted suggestion (which may be a description match).
       if (sendShortcut && !isStreaming && !extensionUiOpen && !isComposing) {
-        const typed = /^\/(skill:[^\s]+)(?:\s|$)/.exec(value)?.[1];
+        const typed = /^\/(skill:[^\s]+)(?:\s|$)/.exec(value.trimStart())?.[1];
         if (typed && slashCommands?.some((command) => command.source === "skill" && command.name === typed)) {
           e.preventDefault();
           setSlashMenuOpen(false);

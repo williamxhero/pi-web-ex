@@ -1,16 +1,29 @@
 import { NextResponse } from "next/server";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { SkillToggleResult } from "@/lib/api-types";
+import type { SkillInfo, SkillToggleResult } from "@/lib/api-types";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { removeSkillFiles } from "@/lib/skill-removal";
 import { cwdAccessRefusal, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { errorMessage } from "@/lib/errors";
-import { saveSkillSuggestionVisibility } from "@/lib/skill-suggestion-preferences";
+import { saveSkillSuggestionVisibility, skillSuggestionVisibility } from "@/lib/session-ui-state";
+import { getLiveRpcSession } from "@/lib/rpc-manager";
+
+// Only an already-running session in the authorized cwd contributes inventory.
+// Never start/reload an extension or use this listing to grant file access.
+function liveSkills(cwd: string, sessionId: unknown): SkillInfo[] {
+  if (typeof sessionId !== "string" || !sessionId) return [];
+  const session = getLiveRpcSession(sessionId);
+  if (!session) return [];
+  try {
+    if (realpathSync.native(cwd) !== realpathSync.native(session.cwd)) return [];
+  } catch { return []; }
+  return session.getLoadedSkills().map((skill) => ({ ...skill, sourceInfo: skill.sourceInfo ?? {} }));
+}
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +37,16 @@ export async function GET(req: Request) {
   try {
     const refused = await cwdAccessRefusal(cwd);
     if (refused) return refused;
-    return NextResponse.json(await loadSkillsWithInstallInfo(cwd));
+    const inventory = await loadSkillsWithInstallInfo(cwd);
+    const listed = new Set(inventory.skills.map((skill) => skill.filePath));
+    const sessionOnly = liveSkills(cwd, searchParams.get("sessionId"))
+      .filter((skill) => !listed.has(skill.filePath))
+      .map((skill) => ({ ...skill, sessionOnly: true }));
+    const visible = skillSuggestionVisibility();
+    return NextResponse.json({
+      ...inventory,
+      skills: [...inventory.skills, ...sessionOnly].map((skill) => ({ ...skill, showInSuggestions: visible(skill.filePath) })),
+    });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
@@ -41,9 +63,9 @@ export async function PUT(req: Request) {
     const refused = await cwdAccessRefusal(body.cwd);
     if (refused) return refused;
     const { skills } = await loadSkillsWithInstallInfo(body.cwd);
-    const skill = skills.find(({ filePath }) => filePath === body.filePath);
+    const skill = [...skills, ...liveSkills(body.cwd, body.sessionId)].find(({ filePath }) => filePath === body.filePath);
     if (!skill) return NextResponse.json({ error: "Skill not loaded" }, { status: 403 });
-    saveSkillSuggestionVisibility(skill.filePath, body.showInSuggestions);
+    await saveSkillSuggestionVisibility(skill.filePath, body.showInSuggestions);
     return NextResponse.json({ showInSuggestions: body.showInSuggestions });
   } catch (error) {
     return NextResponse.json({ error: errorMessage(error) }, { status: 500 });

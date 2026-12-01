@@ -115,7 +115,7 @@ export const zhCNLocale: LocalePlugin = {
     "skills.showInSuggestions": "在斜杠命令建议中显示",
     "skills.filter": "筛选技能",
     "skills.noSearchMatches": "没有匹配的技能",
-    "skills.suggestionSaveFailed": "无法保存建议可见性",
+    "skills.suggestionSaveFailed": "无法保存建议可见性：{error}",
     "skills.deleting": "删除中…",
     "plugins.groupSwitchOff": "启用 {group} 中的所有包",
     "plugins.groupSwitchOn": "禁用 {group} 中的所有包。设置了资源过滤的包会保持启用，因为禁用会清除其过滤设置；请使用它自己的开关。",

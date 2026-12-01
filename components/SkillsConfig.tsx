@@ -201,6 +201,7 @@ function SkillDetail({
   }, [instructions, instructionsError, anchorRequest]);
 
   useEffect(() => {
+    if (skill.sessionOnly) return;
     const controller = new AbortController();
     setInstructions(null);
     setInstructionsError(null);
@@ -221,7 +222,7 @@ function SkillDetail({
 
     void load();
     return () => controller.abort();
-  }, [cwd, skill.filePath, skill.name, documentPath, rootDocument]);
+  }, [cwd, skill.filePath, skill.name, skill.sessionOnly, documentPath, rootDocument]);
 
   return (
     <ConfigDetailStack>
@@ -235,12 +236,12 @@ function SkillDetail({
             </span>
           </ConfigDetailHeaderInfo>
           <ConfigDetailActions>
-            <ConfigSwitch
+            {!skill.sessionOnly && <ConfigSwitch
               checked={enabled}
               loading={toggling}
               label={enabled ? t("i18n.visibleInPrompt") : t("i18n.hiddenFromPrompt")}
               onChange={() => onToggle(skill)}
-            />
+            />}
             <ConfigSwitch
               checked={skill.showInSuggestions !== false}
               loading={savingSuggestions}
@@ -354,7 +355,7 @@ function SkillDetail({
         </span>
       </ConfigField>
 
-      <ConfigField label={t("skills.instructions")} ref={instructionsRef}>
+      {!skill.sessionOnly && <ConfigField label={t("skills.instructions")} ref={instructionsRef}>
         {documents.length > 0 && (
           <ConfigDetailHeader>
             <ConfigDetailHeaderInfo>
@@ -376,7 +377,7 @@ function SkillDetail({
         ) : (
           <span className="skill-instructions-status">{t("skills.noInstructions")}</span>
         )}
-      </ConfigField>
+      </ConfigField>}
     </ConfigDetailStack>
   );
 }
@@ -657,8 +658,10 @@ export function SkillsConfig({
   onClose,
   embedded = false,
   trust,
+  sessionId,
 }: {
   cwd: string;
+  sessionId?: string | null;
   onClose: () => void;
   embedded?: boolean;
   /** The page's trust status for `cwd`; a new decision loads the list again. */
@@ -693,7 +696,9 @@ export function SkillsConfig({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`);
+      const query = new URLSearchParams({ cwd });
+      if (sessionId) query.set("sessionId", sessionId);
+      const res = await fetch(`/api/skills?${query}`);
       const d = await readJsonOrThrow<Partial<SkillsResponse>>(res);
       const list = d.skills ?? [];
       setSkills(list);
@@ -710,7 +715,7 @@ export function SkillsConfig({
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [cwd, sessionId]);
 
   useEffect(() => {
     setUpdateStatuses({});
@@ -944,13 +949,13 @@ export function SkillsConfig({
     try {
       const response = await fetch("/api/skills", {
         method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cwd, filePath, showInSuggestions }),
+        body: JSON.stringify({ cwd, sessionId, filePath, showInSuggestions }),
       });
       await readJsonOrThrow(response);
       if (liveCwd.current === cwd) setSkills((list) => list.map((item) => item.filePath === filePath ? { ...item, showInSuggestions } : item));
       setSuggestionSave(null);
     } catch (error) {
-      setSuggestionSave({ cwd, filePath, pending: false, error: `${t("skills.suggestionSaveFailed")}: ${String(error)}` });
+      setSuggestionSave({ cwd, filePath, pending: false, error: t("skills.suggestionSaveFailed", { error: String(error) }) });
     } finally {
       suggestionBusy.current = false;
     }
@@ -1063,19 +1068,20 @@ export function SkillsConfig({
                     ({ label: grpLabel, skills: grpSkills }) => {
                       const rows = orderSkillsByDormancy(grpSkills).filter((skill) => !matchedSkillPaths || matchedSkillPaths.has(skill.filePath));
                       if (!rows.length) return null;
-                      const visible = grpSkills.filter((skill) => !skill.disableModelInvocation).length;
-                      const allVisible = visible === grpSkills.length;
+                      const editable = grpSkills.filter((skill) => !skill.sessionOnly);
+                      const visible = editable.filter((skill) => !skill.disableModelInvocation).length;
+                      const allVisible = visible === editable.length;
                       return (
                         <div key={grpLabel} className="config-sidebar-group">
                           <ConfigSidebarGroupLabel
                             aside={
-                              <ConfigSidebarGroupSwitch
+                              editable.length > 0 && <ConfigSidebarGroupSwitch
                                 enabled={visible}
-                                total={grpSkills.length}
+                                total={editable.length}
                                 disabled={bulkBusy}
                                 loading={bulkGroup === grpLabel}
                                 label={t(allVisible ? "skills.groupSwitchOn" : "skills.groupSwitchOff", { group: grpLabel })}
-                                onChange={(enabled) => void setGroupSkills(grpLabel, grpSkills, enabled)}
+                                onChange={(enabled) => void setGroupSkills(grpLabel, editable, enabled)}
                               />
                             }
                           >
@@ -1177,7 +1183,7 @@ export function SkillsConfig({
         >
           {!embedded && <ConfigButton onClick={onClose}>{t("i18n.close")}</ConfigButton>}
           <input type="search" aria-label={t("skills.filter")} placeholder={t("skills.filter")} value={skillFilter} onChange={(event) => setSkillFilter(event.target.value)} />
-          {!addMode && selectedSkill && (
+          {!addMode && selectedSkill && !selectedSkill.sessionOnly && (
             <ConfigButton
               variant="danger"
               onClick={() => void deleteSkill(selectedSkill)}

@@ -1,5 +1,5 @@
-import { mkdirSync, renameSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
@@ -180,7 +180,8 @@ function backUpCorruptFile(path: string): void {
  */
 function editState(
   path: string,
-  edit: (state: SessionUiState) => { state: SessionUiState; changed: boolean },
+  edit: (state: SessionUiState, extras: Record<string, unknown>) => { state: SessionUiState; changed: boolean },
+  rejectCorrupt = false,
 ): Promise<SessionUiState> {
   return serializeByKey(QUEUE_KEY, path, async () => {
     mkdirSync(dirname(path), { recursive: true });
@@ -208,13 +209,14 @@ function editState(
             if (!KNOWN_KEYS.has(key)) extras[key] = value;
           }
         } else {
+          if (rejectCorrupt) throw new Error("Invalid session UI state");
           backUpCorruptFile(path);
           state = { ...emptySessionUiState(), revision: lastRevision + 1 };
           // The file was moved away: write the fresh state even when the edit itself changes nothing.
           reset = true;
         }
       }
-      const result = edit(state);
+      const result = edit(state, extras);
       if (!result.changed && !reset) return copyState(state);
       const next: SessionUiState = { ...result.state, version: SESSION_UI_STATE_VERSION, revision: state.revision + (result.changed ? 1 : 0) };
       const document = {
@@ -281,6 +283,62 @@ export async function forgetSessionUiState(ids: Iterable<string>, path?: string)
   });
 }
 
+const hiddenSkillKey = "hiddenSkillSuggestions";
+// GET skills and agent commands can be separately bundled by Next.
+const HIDDEN_CACHE = Symbol.for("pi-web:confirmed-hidden-skills");
+const shared = globalThis as typeof globalThis & { [HIDDEN_CACHE]?: Map<string, Set<string>> };
+const confirmedHiddenSkills = (shared[HIDDEN_CACHE] ??= new Map());
+
+function hiddenPathKey(filePath: string): string {
+  const key = normalize(filePath);
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
+function hiddenSkills(value: unknown): Set<string> {
+  if (value === undefined) return new Set();
+  if (!Array.isArray(value) || value.some((key) => typeof key !== "string" || !isAbsolute(key) || key.includes("\0"))) {
+    throw new Error("Invalid hidden skill suggestions");
+  }
+  return new Set(value);
+}
+
+export function skillSuggestionVisibility(): (filePath: string) => boolean {
+  const path = getSessionUiStatePath();
+  let hidden: Set<string>;
+  try {
+    const text = readRegularFileText(path, MAX_BYTES);
+    const parsed = text === undefined ? undefined : parseStateText(text);
+    if (parsed && !parsed.ok) throw new Error("Invalid session UI state");
+    hidden = hiddenSkills(parsed?.raw[hiddenSkillKey]);
+    confirmedHiddenSkills.set(path, hidden);
+  } catch {
+    // Unknown is not an instruction to show everything again.
+    hidden = confirmedHiddenSkills.get(path) ?? new Set();
+  }
+  const keys = new Set([...hidden].map(hiddenPathKey));
+  return (filePath) => {
+    try { return !keys.has(hiddenPathKey(realpathSync.native(filePath))); }
+    catch { return !keys.has(hiddenPathKey(filePath)); }
+  };
+}
+
+export async function saveSkillSuggestionVisibility(filePath: string, visible: boolean): Promise<void> {
+  const path = getSessionUiStatePath();
+  const canonical = realpathSync.native(filePath);
+  await editState(path, (state, extras) => {
+    const hidden = hiddenSkills(extras[hiddenSkillKey]);
+    const matches = [...hidden].filter((entry) => hiddenPathKey(entry) === hiddenPathKey(canonical));
+    if (visible ? matches.length === 0 : matches.length > 0) return { state, changed: false };
+    for (const entry of matches) hidden.delete(entry);
+    if (!visible) hidden.add(canonical);
+    if (hidden.size) extras[hiddenSkillKey] = [...hidden];
+    else delete extras[hiddenSkillKey];
+    return { state, changed: true };
+  }, true);
+  skillSuggestionVisibility();
+}
+
 export function resetSessionUiStateCacheForTests(): void {
+  confirmedHiddenSkills.clear();
   globalThis.__piWebSessionUiStateCache = undefined;
 }

@@ -3,8 +3,6 @@ import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
 
-import { skillSuggestionVisibility } from "./skill-suggestion-preferences";
-
 export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResponse> {
   const agentDir = getAgentDir();
   // Extensions add skills only through `resources_discover` at session_start,
@@ -13,9 +11,8 @@ export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResp
   const loader = new DefaultResourceLoader({ cwd, agentDir, noExtensions: true });
   await loader.reload(projectTrustReloadOptions(cwd, agentDir));
   const { skills, diagnostics } = loader.getSkills();
-  const visible = skillSuggestionVisibility();
   return {
-    skills: annotateSkillsWithInstallInfo(skills as SkillInfo[], { cwd, agentDir }).map((skill) => ({ ...skill, showInSuggestions: visible(skill.filePath) })),
+    skills: annotateSkillsWithInstallInfo(skills as SkillInfo[], { cwd, agentDir }),
     diagnostics,
     projectResourcesLoaded: getProjectTrustStatus(cwd, agentDir).trusted,
   };

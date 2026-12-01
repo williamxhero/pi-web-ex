@@ -30,7 +30,7 @@ import { realPathOrResolved } from "./paths";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
-import { skillSuggestionVisibility } from "./skill-suggestion-preferences";
+import { skillSuggestionVisibility } from "./session-ui-state";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type {
@@ -536,6 +536,10 @@ export class AgentSessionWrapper {
 
   get sessionFile(): string {
     return this.inner.sessionFile ?? "";
+  }
+
+  getLoadedSkills() {
+    return this.inner.resourceLoader.getSkills().skills;
   }
 
   get cwd(): string {
@@ -2041,10 +2045,7 @@ export class AgentSessionWrapper {
 
       case "get_commands": {
         const commands: (SlashCommandInfo & { showInSuggestions?: boolean })[] = [];
-        let visible = (_file: string) => true;
-        try { visible = skillSuggestionVisibility(); } catch (error) {
-          console.warn("[pi-web] could not read skill suggestion preferences", error);
-        }
+        const visible = skillSuggestionVisibility();
         for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
           commands.push({
             name: registered.invocationName,
