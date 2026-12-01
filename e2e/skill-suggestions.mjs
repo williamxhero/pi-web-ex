@@ -1,4 +1,4 @@
-// Ticket #20 / SPEC #12. Build first with next build --webpack in this worktree.
+// Ticket #20 / SPEC #12. Build first with next build --turbopack in this worktree.
 // Run headlessly on loopback: node e2e/skill-suggestions.mjs [new-evidence-dir]
 import './spec-10-windows-hide.cjs';
 import assert from 'node:assert/strict';
@@ -151,6 +151,20 @@ await withAcceptanceCleanup(async () => {
   const createdResponse = await created;
   assert.equal(createdResponse.status(), 200, await createdResponse.text());
   await expect(page.getByText('Fixture reply 1', { exact: true })).toBeVisible();
+  const discoveredSuggestion = page.getByRole('button', { name: /^\/skill:discovered / });
+  const visibleSkillSuggestion = page.getByRole('button', { name: /^\/skill:alpha-start / });
+  const openSkillSuggestions = async () => {
+    await composer.fill('/skill:');
+    await expect(visibleSkillSuggestion).toBeVisible();
+  };
+  const expectDiscoveredHidden = async () => {
+    await openSkillSuggestions();
+    await expect(discoveredSuggestion).toHaveCount(0);
+    await composer.clear();
+  };
+  await openSkillSuggestions();
+  await expect(discoveredSuggestion).toBeVisible();
+  await composer.clear();
   let dialog = await openSettings(page);
   const row = (name) => dialog.getByRole('button', { name, exact: true });
   await row('alpha-beta').click();
@@ -206,6 +220,8 @@ await withAcceptanceCleanup(async () => {
   await expect(row('alpha-start')).toBeVisible();
   await expect(row('zulu-guide')).toBeVisible();
   await closeSettings(page);
+  await expectDiscoveredHidden();
+  mark('session-discovered skill disappeared from chat suggestions after hiding');
   for (const [index, [prefix, suffix]] of [['', ''], ['', ' fixture arguments'], ['  ', ''], ['  ', ' fixture arguments']].entries()) {
     const command = prefix + '/skill:alpha-beta';
     await composer.fill(command);
@@ -215,7 +231,7 @@ await withAcceptanceCleanup(async () => {
     if (suffix) {
       await composer.fill(command + suffix);
       await composer.press('Home');
-      for (const _ of command) await composer.press('ArrowRight');
+      for (let i = 0; i < command.length; i++) await composer.press('ArrowRight');
       await expect(fallback).toBeVisible();
     }
     const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().startsWith(`${base}/api/agent/`) && request.postDataJSON()?.type === 'prompt');
@@ -228,7 +244,11 @@ await withAcceptanceCleanup(async () => {
     if (suffix) assert.ok(user.includes(suffix.trim()));
   }
   await page.reload();
+  await expectDiscoveredHidden();
   dialog = await openSettings(page);
+  await row('discovered').click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  mark('session-discovered skill stayed hidden in chat and Settings after reload');
   await row('alpha-beta').click();
   await expect(toggle()).toHaveAttribute('aria-checked', 'false');
   await page.screenshot({ path: join(work, 'skill-suggestions.png') });

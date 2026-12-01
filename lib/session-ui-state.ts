@@ -212,6 +212,10 @@ function editState(
           if (rejectCorrupt) throw new Error("Invalid session UI state");
           backUpCorruptFile(path);
           state = { ...emptySessionUiState(), revision: lastRevision + 1 };
+          // Reset the sidebar, not the independent skill preference. Only a corrupt
+          // document needs this fallback; valid extras (including absence) win.
+          const confirmed = confirmedHiddenSkills.get(path);
+          if (confirmed?.size) extras[hiddenSkillKey] = [...confirmed];
           // The file was moved away: write the fresh state even when the edit itself changes nothing.
           reset = true;
         }

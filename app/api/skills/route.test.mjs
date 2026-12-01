@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -69,6 +69,19 @@ test("suggestion preference persists by loaded file without editing the skill", 
     assert.equal((await save(first, initial.filePath, true)).status, 500);
     assert.equal(await readFile(store, "utf8"), "not JSON");
     assert.equal((await read(first)).showInSuggestions, false);
+
+    const { POST } = await jiti.import("../sessions/ui-state/route.ts");
+    const pinned = await POST(new Request("http://localhost/api/sessions/ui-state", {
+      method: "POST", headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({ action: "set", ids: ["sidebar-session"], pinned: true }),
+    }));
+    assert.equal(pinned.status, 200);
+    assert.equal(typeof (await pinned.json()).state.sessions["sidebar-session"].pinnedAt, "number");
+    assert.equal((await read(first)).showInSuggestions, false, "an unrelated pin must not make the skill visible again");
+    assert.deepEqual(JSON.parse(await readFile(store, "utf8")).hiddenSkillSuggestions, JSON.parse(confirmed).hiddenSkillSuggestions);
+    const backups = (await readdir(agentDir)).filter((name) => name.startsWith("pi-web-session-state.json.corrupt-"));
+    assert.equal(backups.length, 1);
+    assert.equal(await readFile(join(agentDir, backups[0]), "utf8"), "not JSON");
   } finally {
     await writeFile(store, confirmed);
   }
