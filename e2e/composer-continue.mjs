@@ -265,7 +265,9 @@ await withAcceptanceCleanup(async () => {
   await expect.poll(async () => (await userTexts(page)).at(-1)).toBe('continue');
   mark('a whitespace-only draft offered Continue and sent "continue", leaving no spaces behind');
 
-  // A quoted session alone is content: Send, with the quote kept as its payload.
+  // A quoted session alone is content: the ordinary Send is enabled and sends
+  // its reference token. The server may expand that token before the provider
+  // sees it, so only the browser's ordinary request is checked for the token.
   await composer(page).fill('#');
   // The # menu offers the session once its list has loaded; its rows are what Tab accepts.
   const tabHint = page.getByText('Tab / Enter', { exact: true });
@@ -275,13 +277,39 @@ await withAcceptanceCleanup(async () => {
   await expect(composer(page)).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Remove this reference', exact: true })).toBeVisible();
   await expect(continueButton).toHaveCount(0);
-  // References alone never enabled the ordinary Send; that rule is unchanged.
-  await expect(sendSlot(page, 'Send')).toBeVisible();
-  await expect(sendSlot(page, 'Send')).toBeDisabled();
-  mark('a quoted session alone keeps Send instead of Continue');
+  const referenceSend = sendSlot(page, 'Send');
+  await expect(referenceSend).toBeVisible();
+  await expect(referenceSend).toBeEnabled();
+  mark('a quoted session alone keeps an enabled Send instead of Continue');
 
-  // Removing the quote returns the empty-draft Continue.
-  await page.getByRole('button', { name: 'Remove this reference', exact: true }).click();
+  const beforeReferenceRequests = promptRequests.length;
+  const beforeReferenceRows = (await userTexts(page)).length;
+  const beforeReferencePrompts = prompts.length;
+  await referenceSend.click();
+  await expect.poll(() => promptRequests.length, { message: 'one prompt request for the reference' })
+    .toBe(beforeReferenceRequests + 1);
+  const referenceRequest = promptRequests.at(-1);
+  assert.match(referenceRequest.message,
+    new RegExp(`^\\[[^\\]\\r\\n]+\\]\\(#session:${session.id}\\)$`, 'u'),
+    'the ordinary request carries exactly the quoted session token');
+  assert.notEqual(referenceRequest.message, 'continue');
+  await expect.poll(() => prompts.length, { message: 'the provider is called once for the reference' })
+    .toBe(beforeReferencePrompts + 1);
+  assert.notEqual(prompts.at(-1)?.content, 'continue');
+  // The reference-only message has no plain text segment: its expanded block is
+  // the new row. A new text row would be a spurious "continue".
+  const referenceLink = page.locator(`.transcript-rows a[href="?session=${encodeURIComponent(session.id)}"]`);
+  await expect.poll(() => referenceLink.count(), { message: 'one new transcript row for the reference' }).toBe(1);
+  assert.match((await referenceLink.textContent()) ?? '', /start fixture session/u,
+    'the expanded quote names the session');
+  await expect.poll(async () => (await userTexts(page)).length)
+    .toBe(beforeReferenceRows);
+  assert.equal((await userTexts(page)).at(-1), 'continue');
+  await expect(composer(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Remove this reference', exact: true })).toHaveCount(0);
+  mark('a quoted session alone sent one ordinary reference-only prompt; its new row is the quote, not "continue"');
+
+  // Sending consumed the chip, and the empty draft offers Continue again.
   await expect(continueButton).toBeVisible();
 
   // While a run is under way the send slot stays Steer / Follow-up.

@@ -1289,10 +1289,20 @@ test("an existing session's empty draft shows the localized Continue in the send
     assert.doesNotMatch(html, />Continue<\/button>/, JSON.stringify(draft));
   }
 
+  // A quoted session alone is content: the ordinary Send is enabled, so its
+  // click sends the reference token rather than Continue's fixed message.
+  const quoted = render({ existingSession: true }, { value: "", images: [], references: [session] });
+  assert.match(quoted, /title="Send"/);
+  assert.doesNotMatch(quoted, />Continue<\/button>/);
+  assert.doesNotMatch(quoted, /disabled=""/);
+  assert.doesNotMatch(quoted, /cursor:not-allowed/);
+
   // A fresh composer keeps its disabled Send: Continue never opens a session.
   const fresh = render({});
   assert.match(fresh, /title="Send"/);
   assert.doesNotMatch(fresh, /Continue/);
+  assert.match(fresh, /disabled=""/);
+  assert.match(fresh, /cursor:not-allowed/);
 
   // A run keeps Steer / Follow-up, and a side chat's compact composer keeps Send.
   const running = render({ existingSession: true, isStreaming: true, onSteer() {}, onFollowUp() {} });

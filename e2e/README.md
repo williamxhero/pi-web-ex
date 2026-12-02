@@ -49,10 +49,12 @@ The same standalone shape as the proof above: headless Chromium, a fresh agent
 directory, a loopback-only model provider, no build and no credentials. It opens
 a first session through the composer, then checks the existing session's send
 slot: Continue for an empty or whitespace-only draft on desktop, phone width and
-en/zh-CN/zh-TW; text, image or quoted-session drafts keep Send; a click and the
-focused button's native Enter/Space each send exactly one ordinary `continue`;
-Steer / Follow-up stay in the slot during a run; and a failed send returns the
-text to the composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
+en/zh-CN/zh-TW; text, image or quoted-session drafts keep the ordinary Send, a
+quoted session alone sending one ordinary reference-only prompt (the provider
+may expand the token) with a new transcript row and no `continue`; a click and
+the focused button's native Enter/Space each send exactly one ordinary
+`continue`; Steer / Follow-up stay in the slot during a run; and a failed send
+returns the text to the composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
 to run it without `npx playwright install chromium`. Pass a new directory path as
 an optional argument to choose where to retain the evidence.
 
