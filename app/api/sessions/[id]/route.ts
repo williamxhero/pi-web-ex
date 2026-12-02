@@ -60,11 +60,15 @@ export async function GET(
     if (ifDiskRevision && knownPath && !diskBefore && !liveWrapper) {
       return noStoreRefusal(404, "Session not found");
     }
-    if (ifDiskRevision && (unchanged || liveWrapper)) {
+    // The disk token describes the cached preview, not the live manager. A
+    // warm reopen must see its newer leaf even before the assistant replies.
+    const liveLeafChanged = liveWrapper && ifDiskLeaf
+      && liveWrapper.inner.sessionManager.getLeafId() !== ifDiskLeaf;
+    if (ifDiskRevision && !liveLeafChanged && (unchanged || liveWrapper)) {
       const headers = wrapperRebuilt ? { ...NO_STORE, "X-Pi-Wrapper-Rebuilt": "1" } : NO_STORE;
       return new Response(null, { status: 204, headers });
     }
-    if (ifDiskRevision) {
+    if (ifDiskRevision && !liveWrapper) {
       const response = await readStableLatestPage(id, preserveLeaf ?? undefined);
       if (wrapperRebuilt) response.headers.set("X-Pi-Wrapper-Rebuilt", "1");
       return response;

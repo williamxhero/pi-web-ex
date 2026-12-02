@@ -34,6 +34,7 @@ function setup(messages) {
   const scope = {
     agentRunningRef: { current: true },
     sessionIdRef: { current: "s" },
+    liveTranscriptVersionRef: { current: 0 },
     optimisticUserMessageKeyRef: { current: null },
     optimisticUserMessageRef: { current: null },
     deliveredUserMessageRef: { current: null },

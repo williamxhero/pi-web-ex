@@ -653,6 +653,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const stateReadSequence = useRef(0);
   const diskPreviewRef = useRef(initialSnapshot?.diskRevision ? initialSnapshot : null);
   const sessionReadSeqRef = useRef(0);
+  // Unlike the prompt id, this also moves when the transcript advances within a run.
+  const liveTranscriptVersionRef = useRef(0);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
@@ -661,8 +663,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const modelSwitchPendingRef = useRef(false);
   const draftKeyAliasesRef = useRef(new Map<string, string>());
   const sessionHookMountedRef = useRef(true);
-  // In-flight session reads, keyed by session id (or force:<id> for fresh reads).
-  const loadFlightsRef = useRef(new Map<string, Promise<unknown>>());
+  const loadFlightsRef = useRef(new Map<string, { promise: Promise<unknown>; runId: number; version: number; presentation: number; settled: boolean }>());
   // Latest settled view state, readable from the unmount cleanup without
   // re-subscribing it. Assigned every render like sessionPropIdRef below.
   const dataRef = useRef<SessionData | null>(null);
@@ -909,23 +910,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyLiveUsage, syncLiveModel]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean }) => {
-    // Single-flight: concurrent reads for the same session (mount + SSE settle +
-    // reconcile) share one request unless the caller forces a fresh read.
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
+    const runId = promptRunIdRef.current;
+    const presentation = presentationRef.current.generation;
     const flightKey = options?.force ? `force:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
-    const inflight = options?.force ? undefined : loadFlightsRef.current.get(flightKey);
-    if (inflight) {
-      await inflight;
+    const inflight = options?.force || options?.afterAttach ? undefined : loadFlightsRef.current.get(flightKey);
+    if (inflight?.runId === runId && inflight.version === liveTranscriptVersionRef.current
+      && inflight.presentation === presentation && (!options?.settled || inflight.settled)) {
+      await inflight.promise;
       return includeState ? loadSelectedState(sid) : null;
     }
+    // A settled run or a newly attached stream may cover events the earlier
+    // request missed. Do not wait for it or let it replace the newer history.
+    if (options?.settled || options?.afterAttach) liveTranscriptVersionRef.current++;
+    const version = liveTranscriptVersionRef.current;
   const flight = (async (): Promise<unknown> => {
     let messagesLoaded = false;
     const readSeq = ++sessionReadSeqRef.current;
-    const presentation = presentationRef.current.generation;
     const cacheEpoch = sessionViewCacheEpoch();
-    const runId = promptRunIdRef.current;
     const preview = diskPreviewRef.current;
     const current = () => sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid;
+    const ownsPresentation = () => current() && presentation === presentationRef.current.generation
+      && runId === promptRunIdRef.current && version === liveTranscriptVersionRef.current;
+    // Preflight compaction can finish before pi inserts the optimistic prompt
+    // into its history. Only settlement may replace that still-pending bubble.
+    const awaitingPrompt = !options?.settled && optimisticUserMessageKeyRef.current !== null;
     // pi writes a `!` result held during a run before the run settles: a read
     // started once the run is over has it, and the card that showed it goes.
     const afterRun = !agentRunningRef.current;
@@ -947,9 +956,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
-      if (res.status === 204) return null;
+      if (!ownsPresentation() || res.status === 204) return null;
       if (res.status === 404) {
-        if (sessionReadSeqRef.current !== readSeq) return null;
+        if (sessionReadSeqRef.current !== readSeq || awaitingPrompt) return null;
         if (showLoading || options?.checkDisk) {
           setData(null);
           setActiveLeafId(null);
@@ -965,7 +974,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as SessionData;
-      if (!current() || d.sessionId !== sid || (lastReadContextRef.current?.seq ?? 0) >= readSeq) return null;
+      if (!ownsPresentation() || d.sessionId !== sid || (lastReadContextRef.current?.seq ?? 0) >= readSeq) return null;
       if (options?.checkDisk && d.diskRevision) {
         // A changed, unowned transcript returns only its verified persisted page.
         d.filePath = dataRef.current?.filePath ?? "";
@@ -977,14 +986,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
-      const ownsPresentation = presentation === presentationRef.current.generation && promptRunIdRef.current === runId;
-      if (!ownsPresentation) return null;
       const busy = agentRunningRef.current || bashRunningRef.current || isCompactingRef.current;
       const revalidating = Boolean(options?.checkDisk || restoringHistory);
       // A live manager or a racing full read cannot invalidate a saved leaf.
       const historyInvalid = revalidating && !busy && Boolean(preservedLeaf && d.diskRevision)
         && d.requestedLeafExists === false;
-      const preservePresentation = options?.metadataOnly || (options?.checkDisk && busy)
+      // A live snapshot can advance the normal warm view during a run. A disk
+      // page cannot: the wrapper, not the disk scan, owns the active transcript.
+      const preservePresentation = awaitingPrompt || options?.metadataOnly || (options?.checkDisk && busy && Boolean(d.diskRevision))
         || (!historyInvalid && ((revalidating && (presentationRef.current.paged || presentationRef.current.explicitLeaf))
           || (preservedLeaf && d.preservesLeaf !== true && d.leafId !== preservedLeaf)));
       if (preservePresentation) {
@@ -998,7 +1007,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // A deliberate navigation keeps its explicit leaf, but drops older pages.
         presentationRef.current = { generation: presentation + 1, explicitLeaf: !historyInvalid && presentationRef.current.explicitLeaf, paged: false };
       }
-      if (preview && !options?.checkDisk) diskPreviewRef.current = null;
+      if (preview && (!options?.checkDisk || !d.diskRevision)) diskPreviewRef.current = null;
       if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
         lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
       }
@@ -1083,15 +1092,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
       return await loadSelectedState(sid);
     } catch (e) {
-      if (current() && !options?.checkDisk && !options?.metadataOnly) setError(String(e));
+      if (ownsPresentation() && !options?.checkDisk && !options?.metadataOnly) setError(String(e));
       return "error";
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
     }
     })();
-    loadFlightsRef.current.set(flightKey, flight);
+    loadFlightsRef.current.set(flightKey, { promise: flight, runId, version, presentation, settled: Boolean(options?.settled) });
     flight.finally(() => {
-      if (loadFlightsRef.current.get(flightKey) === flight) loadFlightsRef.current.delete(flightKey);
+      if (loadFlightsRef.current.get(flightKey)?.promise === flight) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
   }, [loadSelectedState, setToolPresetState]);
@@ -1832,7 +1841,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (promptRunIdRef.current !== runId) return;
     const readSeqBefore = sessionReadSeqRef.current;
     try {
-      if (sid) await loadSession(sid);
+      if (sid) await loadSession(sid, false, false, { settled: true });
     } finally {
       if (promptRunIdRef.current !== runId) return;
       // The server is idle: an unconfirmed send of this run either is in the
@@ -2043,7 +2052,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   readIdleMessagesRef.current = readIdleMessages;
   const idleMessageReadsRef = useRef<((sid: string) => void) | null>(null);
   idleMessageReadsRef.current ??= createIdleMessageReads({
-    pendingReads: (sid) => [loadFlightsRef.current.get(sid), loadFlightsRef.current.get(`force:${sid}`)],
+    pendingReads: (sid) => [loadFlightsRef.current.get(sid)?.promise, loadFlightsRef.current.get(`force:${sid}`)?.promise],
     read: (sid) => readIdleMessagesRef.current(sid),
     wanted: idleMessageReadWanted,
     onError: (error) => console.error("Failed to read a message sent while idle:", error),
@@ -2087,6 +2096,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // event, so start from none: a call that ended while the stream was
           // down must not stay listed.
           setAgentPhase({ kind: "waiting_model" });
+          // A prompt can land between the warm mount's disk check and this
+          // subscription. The connection only replays the streaming reply.
+          const sid = sessionIdRef.current;
+          if (sid && diskPreviewRef.current && !optimisticUserMessageKeyRef.current) {
+            void loadSession(sid, false, false, { checkDisk: true, afterAttach: true });
+          }
         }
         // Opening the stream is what resumes an idle-reaped session, so the
         // mount's state read may have found no runtime and no usage to show.
@@ -2144,7 +2159,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const wasRunning = settleUiStage();
         setIsCompacting(false);
         if (sid) {
-          void loadSession(sid);
+          void loadSession(sid, false, false, { settled: true });
           scheduleEventStreamClose(sid);
         }
         if (wasRunning) {
@@ -2163,11 +2178,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (!promptWasPending && !firstNotification) break;
 
           const sid = sessionIdRef.current;
-          if (sid) void loadSession(sid);
           // An extension-injected agent may already have started before the
-          // command's prompt_done. Keep that active stage visible and let its
-          // agent_settled event perform the next completion transition.
+          // command's prompt_done. Its agent_settled will read the finished history.
           if (!sdkAgentActiveRef.current) {
+            if (sid) void loadSession(sid, false, false, { settled: true });
             settleUiStage();
             if (sid) scheduleEventStreamClose(sid);
           }
@@ -2244,7 +2258,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         if (isSystemMessageEvent(event)) break;
         const completed = event.message as AgentMessage | undefined;
-        if (completed && completed.role === "user") {
+        if (completed) liveTranscriptVersionRef.current++;
+        if (completed?.role === "user") {
           // Delivered steering/follow-up messages surface here as user
           // messages. The run's initial prompt also emits one, but handleSend
           // already appended it optimistically. Consume only the still-adjacent
@@ -2656,9 +2671,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   executeBashRef.current = executeBash;
 
   // A `!` result held for the run's end (`PendingBash.result`): pi wrote it before the run
-  // settled, so a read started now has it and the card goes (`afterRun`). A fresh read:
-  // prompt_done and finishPromptWithoutStream() read before they settle, and any read
-  // would join the one agent_end started while the run went on.
+  // settled, so a read started now has it and the card goes (`afterRun`).
+  // prompt_done and finishPromptWithoutStream() may start their history read
+  // before clearing agentRunning, so make an afterRun read for the held card.
   const heldBashResult = pendingBash?.result;
   useEffect(() => {
     if (agentRunning || !heldBashResult) return;

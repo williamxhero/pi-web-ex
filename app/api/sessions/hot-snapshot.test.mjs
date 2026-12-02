@@ -89,6 +89,19 @@ test("unchanged foreground checks avoid the tree and active wrappers retain owne
   assert.equal((await getDetail(request(), params)).status, 204);
 });
 
+test("a warm foreground check reads a prompt already in the live transcript before the agent replies", async (t) => {
+  const { id, params, manager, snapshot } = await fixture(t, { isRunning: () => true });
+  const { diskRevision, leafId } = await (await snapshot()).json();
+  manager.appendMessage({ role: "user", content: "Sent before switching away", timestamp: 2 });
+  const url = `http://localhost/api/sessions/${id}?tree=summary&ifDiskRevision=${diskRevision}&ifDiskLeaf=${leafId}&preserveLeaf=${leafId}`;
+  const response = await getDetail(new Request(url), params);
+  assert.equal(response.status, 200, "a live wrapper is not evidence that the cached transcript is current");
+  const detail = await response.json();
+  assert.equal(detail.preservesLeaf, true);
+  assert.equal(detail.context.messages.at(-1).content, "Sent before switching away");
+  assert.equal(detail.context.entryIds.at(-1), manager.getLeafId());
+});
+
 test("stable disk distinguishes another branch from a leaf removed by a rewrite", async (t) => {
   const { id, path, params, manager, snapshot } = await fixture(t, { isRunning: () => false, evictIfDiskAhead: () => true });
   const originalLeaf = manager.getLeafId();

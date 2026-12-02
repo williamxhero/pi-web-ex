@@ -149,7 +149,7 @@ test("a ! result held for the run's end leaves with a read started after the run
     env.hook.flush();
     assert.equal(env.hook.result.pendingBash?.result?.output, "MARK\n", "the card shows the result until the run ends");
 
-    // agent_end's read is slow; prompt_done would join it.
+    // Hold the regular reads until the after-run read removes the deferred card.
     env.server.holdReads = true;
     await env.emit({ type: "agent_end" });
     await env.emit({ type: "agent_settled" });

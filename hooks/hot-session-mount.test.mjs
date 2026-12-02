@@ -51,6 +51,105 @@ test("a warm first render and independent state read survive a delayed unchanged
   assert.deepEqual(hook.result.entryIds, ["new"]);
 });
 
+test("switching away after sending and reopening a warm session shows the prompt before the agent replies", async (t) => {
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.window = new EventTarget();
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  const sources = new Map();
+  globalThis.EventSource = class {
+    readyState = 0;
+    constructor(url) { sources.set(new URL(url, "http://localhost").pathname, this); }
+    emit(event) { this.readyState = 1; this.onmessage?.({ data: JSON.stringify(event) }); }
+    close() { this.readyState = 2; }
+  };
+  const base = context("Previous message", "base");
+  const sent = user("Sent before switching away");
+  const committed = { ...base, messages: [...base.messages, sent], entryIds: ["base", "sent"] };
+  setSessionViewSnapshot({ sessionId: "warm", revision: "disk-a", diskRevision: "disk-a", leafId: "base", loadedEntryIds: ["base"], ...base });
+  const liveRead = Promise.withResolvers();
+  let promptCount = 0;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(input, "http://localhost");
+    if (url.pathname === "/api/agent/warm" && init?.body && JSON.parse(init.body).type === "prompt") promptCount++;
+    if (url.pathname === "/api/sessions/warm") {
+      if (promptCount === 0) return new Response(null, { status: 204 });
+      // Applying the runtime read must work even after the state endpoint and
+      // the SSE handshake both told the hook the session is busy.
+      await liveRead.promise;
+      return Response.json({ sessionId: "warm", leafId: "sent", snapshotRevision: "runtime-sent", diskRevision: null, preservesLeaf: true, context: committed });
+    }
+    if (url.pathname === "/api/sessions/warm/state") return Response.json(promptCount ? { running: true, state: { isStreaming: true, isPromptRunning: true } } : { running: false });
+    if (url.pathname === "/api/sessions/other") return Response.json({ sessionId: "other", leafId: "other", context: context("Other session", "other") });
+    return Response.json({ success: true, data: null, modelList: [] });
+  });
+  const mount = (id) => renderHook(useAgentSession, { session: { id, cwd: "/project", path: `/${id}.jsonl` }, newSessionCwd: null, newSessionDraftKey: null, t: (key) => key });
+  let hook = mount("warm");
+  t.after(() => { liveRead.resolve(); hook.unmount(); clearSessionViewCache(); });
+  sources.get("/api/agent/warm/events").emit({ type: "connected", isStreaming: false });
+  await settle();
+  hook.flush();
+  await hook.result.handleSend(sent.content);
+  hook.flush();
+  assert.ok(hook.result.messages.some((message) => message.content === sent.content));
+  hook.unmount();
+  hook = mount("other");
+  await settle();
+  hook.flush();
+  assert.deepEqual(hook.result.entryIds, ["other"]);
+  hook.unmount();
+
+  hook = mount("warm");
+  sources.get("/api/agent/warm/events").emit({ type: "connected", isStreaming: true });
+  await settle();
+  hook.flush();
+  assert.equal(hook.result.agentRunning, true);
+  liveRead.resolve();
+  await settle();
+  hook.flush();
+  assert.equal(promptCount, 1);
+  assert.deepEqual(hook.result.entryIds, ["base", "sent"], "the saved user message is visible without any reply or completion event");
+  assert.equal(hook.result.messages.filter((message) => message.content === sent.content).length, 1);
+  assert.equal(hook.result.agentRunning, true);
+});
+
+test("stream attachment catches a prompt committed after the warm mount's unchanged check", async (t) => {
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.window = new EventTarget();
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  let connect;
+  globalThis.EventSource = class {
+    readyState = 0;
+    constructor() { connect = () => this.onmessage?.({ data: JSON.stringify({ type: "connected", isStreaming: true }) }); }
+    close() { this.readyState = 2; }
+  };
+  const base = context("Previous message", "base");
+  const sent = user("Committed in the reconnect gap");
+  let reads = 0;
+  setSessionViewSnapshot({ sessionId: "warm", revision: "disk-a", diskRevision: "disk-a", leafId: "base", loadedEntryIds: ["base"], ...base });
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const { pathname } = new URL(input, "http://localhost");
+    if (pathname === "/api/sessions/warm") {
+      if (++reads === 1) return new Response(null, { status: 204 });
+      return Response.json({ sessionId: "warm", leafId: "sent", snapshotRevision: "runtime-sent", diskRevision: null, preservesLeaf: true, context: { ...base, messages: [...base.messages, sent], entryIds: ["base", "sent"] } });
+    }
+    if (pathname === "/api/sessions/warm/state") return Response.json({ running: false });
+    return Response.json({ success: true, data: null, modelList: [] });
+  });
+  const hook = renderHook(useAgentSession, { session: { id: "warm", cwd: "/project", path: "/warm.jsonl" }, newSessionCwd: null, newSessionDraftKey: null, t: (key) => key });
+  t.after(() => { hook.unmount(); clearSessionViewCache(); });
+  await settle();
+  hook.flush();
+  assert.equal(reads, 1);
+  assert.deepEqual(hook.result.entryIds, ["base"]);
+  connect();
+  await settle();
+  hook.flush();
+  assert.equal(reads, 2, "the connection checks again after the prompt crossed the gap");
+  assert.deepEqual(hook.result.entryIds, ["base", "sent"]);
+});
+
 test("an explicitly selected branch paints on remount before a newer default tail arrives", async (t) => {
   globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   globalThis.window = new EventTarget();

@@ -51,6 +51,8 @@ async function setup({ fresh = false, context } = {}) {
     running: false,
     statusDown: false,
     readsDown: false,
+    sessionReads: 0,
+    holdNextRead: null,
     context: context ?? (fresh ? { messages: [], entryIds: [] } : { messages: [earlier], entryIds: ["e1"] }),
     branchContext: null,
     leafChange: null,
@@ -78,8 +80,13 @@ async function setup({ fresh = false, context } = {}) {
       if (server.readsDown) throw new TypeError("Failed to fetch");
       // The revision follows the file, as the server's: a prompt that never
       // arrived leaves it unchanged, and the hook then keeps its view's messages.
+      server.sessionReads++;
       const snapshotRevision = `r:${server.context.entryIds.join(",")}`;
-      return json({ sessionId: sid, filePath: `/${sid}.jsonl`, leafId: null, tree: [], treeFormat: "summary", snapshotRevision, context: { ...server.context, oldestEntryId: null, hasMore: false } });
+      const response = json({ sessionId: sid, filePath: `/${sid}.jsonl`, leafId: null, tree: [], treeFormat: "summary", snapshotRevision, context: { ...server.context, oldestEntryId: null, hasMore: false } });
+      const held = server.holdNextRead;
+      server.holdNextRead = null;
+      if (held) await held.promise;
+      return response;
     }
     if (url === `/api/sessions/${sid}/state`) return json(state());
     if (url === `/api/agent/${sid}` && init.body) {
@@ -370,6 +377,88 @@ test("normal send: after a branch switch, a send the server never got comes back
     await env.tick(1_000);
     assert.equal(getDraft("A").value, "first submission\n\nsecond draft");
     assert.deepEqual(env.notices(), [["error", "chat.sendNotReceived"]]);
+  });
+});
+
+for (const releaseAt of ["before delivery", "after delivery", "during settlement"]) {
+  test(`a pre-prompt compaction snapshot arriving ${releaseAt} does not remove the sent message`, async () => {
+    await withSetup({}, async (env) => {
+      const { sending } = await sendNormal(env);
+      const compaction = { role: "compactionSummary", summary: "older context", tokensBefore: 20000, timestamp: 2 };
+      env.server.context = { messages: [compaction, earlier], entryIds: ["compact", "e1"] };
+      const oldRead = Promise.withResolvers();
+      const readsBeforeCompaction = env.server.sessionReads;
+      env.server.holdNextRead = oldRead;
+      await env.emit({ type: "compaction_start", reason: "threshold" });
+      await env.emit({ type: "compaction_end", reason: "threshold", result: { summary: compaction.summary, firstKeptEntryId: "e1", tokensBefore: 20000 } });
+      assert.equal(env.server.sessionReads, readsBeforeCompaction + 1, "GET captured the compacted history before delivery");
+      await env.answer("accepted");
+      await sending;
+
+      const releaseOld = async () => {
+        oldRead.resolve();
+        await settle();
+        env.hook.flush();
+        assert.ok(env.bubble(), "the older history must not remove the bubble");
+      };
+      if (releaseAt === "before delivery") await releaseOld();
+
+      const delivered = { role: "user", content: [{ type: "text", text: "first submission" }, { type: "image", data: image.data, mimeType: image.mimeType }], timestamp: 3 };
+      const answer = { ...reply("the reply"), timestamp: 4 };
+      await env.emit({ type: "agent_start" });
+      await env.emit({ type: "message_end", message: delivered });
+      await env.emit({ type: "user_message_entry", timestamp: delivered.timestamp, entryId: "sent" });
+      await env.emit({ type: "message_end", message: answer });
+      env.server.context = { messages: [compaction, earlier, delivered, answer], entryIds: ["compact", "e1", "sent", "answer"] };
+      assert.ok(env.bubble(), "the delivered message is already visible via SSE");
+      if (releaseAt === "after delivery") await releaseOld();
+
+      await env.emit({ type: "agent_end" });
+      await env.emit({ type: "agent_settled" });
+      const finalRead = Promise.withResolvers();
+      const readsBeforeSettlement = env.server.sessionReads;
+      env.server.holdNextRead = finalRead;
+      await env.emit({ type: "prompt_done" });
+      try {
+        if (releaseAt === "during settlement") await releaseOld();
+        assert.equal(env.server.sessionReads, readsBeforeSettlement + 1, "settlement makes a new request, not a join of the older read");
+      } finally {
+        oldRead.resolve();
+        finalRead.resolve();
+        await settle();
+        env.hook.flush();
+      }
+      assert.deepEqual(env.hook.result.entryIds, ["compact", "e1", "sent", "answer"], "the settled transcript shows the persisted entries without remounting");
+      assert.equal(env.hook.result.messages.filter((message) => message.role === "user" && JSON.stringify(message.content).includes("first submission")).length, 1);
+      assert.equal(env.hook.result.agentRunning, false);
+      assert.deepEqual(env.notices(), []);
+    });
+  });
+}
+
+test("idle polling reads persisted history without joining an outstanding pre-prompt snapshot", async () => {
+  await withSetup({}, async (env) => {
+    const { sending } = await sendNormal(env);
+    const oldRead = Promise.withResolvers();
+    env.server.holdNextRead = oldRead;
+    env.server.context = { messages: [{ role: "compactionSummary", summary: "older context", tokensBefore: 20000 }], entryIds: ["compact"] };
+    await env.emit({ type: "compaction_end", reason: "threshold", result: { summary: "older context", firstKeptEntryId: "e1", tokensBefore: 20000 } });
+    await env.answer("network"); // The HTTP response was lost, and no run events reached this page.
+    await sending;
+    const delivered = { role: "user", content: [{ type: "text", text: "first submission" }, { type: "image", data: image.data, mimeType: image.mimeType }], timestamp: 3 };
+    env.server.context = { messages: [earlier, delivered], entryIds: ["e1", "sent"] };
+    try {
+      await env.tick(1_000);
+      assert.deepEqual(env.hook.result.entryIds, ["e1", "sent"], "polling reads the persisted prompt while the older GET is still outstanding");
+      assert.equal(env.hook.result.agentRunning, false);
+      assert.equal(getDraft("A").value, "second draft", "a persisted prompt is not returned to the composer");
+    } finally {
+      oldRead.resolve();
+      await settle();
+      env.hook.flush();
+    }
+    assert.ok(env.bubble());
+    assert.deepEqual(env.notices(), []);
   });
 });
 
