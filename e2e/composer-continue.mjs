@@ -51,10 +51,12 @@ const modelServer = createServer(async (req, res) => {
     const { model, messages } = JSON.parse(raw);
     // pi sends a user prompt as content blocks; a bare text block is the message.
     const lastUser = messages.findLast((message) => message.role === 'user').content;
+    const blocks = typeof lastUser === 'string' ? [] : lastUser;
     const content = typeof lastUser === 'string'
       ? lastUser
-      : lastUser.map((block) => block.type === 'text' ? block.text : `<${block.type}>`).join('');
-    prompts.push({ model, content });
+      : blocks.map((block) => block.type === 'text' ? block.text : `<${block.type}>`).join('');
+    const imageUrls = blocks.filter((block) => block.type === 'image_url').map((block) => block.image_url?.url ?? '');
+    prompts.push({ model, content, imageUrls });
     mark(`provider request ${prompts.length}: ${JSON.stringify(content)}`);
     if (holdPrompt !== null && content === holdPrompt) {
       heldRunStarted.resolve();
@@ -98,7 +100,7 @@ await withAcceptanceCleanup(async () => {
     providers: {
       alpha: {
         name: 'Alpha local', baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture-only',
-        models: [{ id: 'plain', name: 'Plain local' }],
+        models: [{ id: 'plain', name: 'Plain local', input: ['text', 'image'] }],
       },
     },
   }, null, 2));
@@ -404,15 +406,84 @@ await withAcceptanceCleanup(async () => {
   await expect(continueButton).toBeVisible();
   mark('IME composition Enter sent nothing; the committed character stayed a draft');
 
-  // An image alone is content too: Send, and no Continue.
+  // An image alone is content too: Send, and no Continue. The enabled button
+  // must send exactly one ordinary prompt carrying the picked image itself,
+  // with no text (no "continue") and one image row of its own in the chat.
+  // A real, resizable PNG: pi keeps a 32x32 within its inline limits, so both
+  // the provider request and the stored transcript row carry the image.
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAGyElEQVR4nBWVkdvHIBRGwzAchmE4DIfhMByGw4NhGA6Hw+FwGIbhcDj8vl9/wH163vvec4QQSIESDAItMAIrGAVOMAm8YBYEwSKIglWAIAmyoAg2wS44BKfgEtyCKmiCLngEr+ATCCGREiUZJFpiJFYySpxkknjJLAmSRRIlqwRJkmRJkWySXXJITskluSVV0iRd8kheyScRQiEVSjEotMIorGJUOMWk8IpZERSLIipWBYqkyIqi2BS74lCciktxK6qiKbriUbyKTyHEgBxQA8OAHjADdmAccAPTgB+YB8LAMhAH1gEG0kAeKAPbwD5wDJwD18A9UAfaQB94Bt6Bb0AIjdQozaDRGqOxmlHjNJPGa2ZN0CyaqFk1aJIma4pm0+yaQ3NqLs2tqZqm6ZpH82o+jRAGaVCGwaANxmANo8EZJoM3zIZgWAzRsBowJEM2FMNm2A2H4TRchttQDc3QDY/hNXwGISzSoiyDRVuMxVpGi7NMFm+ZLcGyWKJltWBJlmwpls2yWw7Labkst6VamqVbHstr+SxCjMgRNTKM6BEzYkfGETcyjfiReSSMLCNxZB1hJI3kkTKyjewjx8g5co3cI3WkjfSRZ+Qd+UaEcEiHcgwO7TAO6xgdzjE5vGN2BMfiiI7VgSM5sqM4NsfuOByn43Lcjupoju54HK/jcwgxISfUxDChJ8yEnRgn3MQ04SfmiTCxTMSJdYKJNJEnysQ2sU8cE+fENXFP1Ik20SeeiXfimxDCIz3KM3i0x3isZ/Q4z+TxntkTPIsnelYPnuTJnuLZPLvn8Jyey3N7qqd5uufxvJ7PI8SMnFEzw4yeMTN2ZpxxM9OMn5lnwswyE2fWGWbSTJ4pM9vMPnPMnDPXzD1TZ9pMn3lm3plvRoiADKjAENABE7CBMeACU8AH5kAILIEYWAMEUiAHSmAL7IEjcAauwB2ogRbogSfwBr6AEAtyQS0MC3rBLNiFccEtTAt+YV4IC8tCXFgXWEgLeaEsbAv7wrFwLlwL90JdaAt94Vl4F74FISIyoiJDREdMxEbGiItMER+ZIyGyRGJkjRBJkRwpkS2yR47IGbkid6RGWqRHnsgb+SJCrMgVtTKs6BWzYlfGFbcyrfiVeSWsLCtxZV1hJa3klbKyrewrx8q5cq3cK3WlrfSVZ+Vd+VaE+AEY9YMY+gcC7O+YcL9C4n9LJfyCIf6G/16CDAU22OGAEy64oUKDDg+88P3rQyRkQiWGhE6YhE2MCZeYEj4xJ0JiScTEmn7jUyInSmJL7IkjcSauxJ2oiZboiSfxJr7074OMzKjMkNEZk7GZMeMyU8Zn5kzILJmYWfPv8ymTMyWzZfbMkTkzV+bO1EzL9MyTeTNf/vdBQRZUYSjoginYwlhwhangC3MhFJZCLKzlF00q5EIpbIW9cBTOwlW4C7XQCr3wFN7CV/59sCE31MawoTfMht0YN9zGtOE35o2wsWzEjXX7BZ828kbZ2Db2jWPj3Lg27o260Tb6xrPxbnzbvw925I7aGXb0jtmxO+OO25l2/M68E3aWnbiz7r+1pp28U3a2nX3n2Dl3rp17p+60nb7z7Lw73/7vgwN5oA6GA31gDuzBeOAOpgN/MB+Eg+UgHqzHrzTpIB+Ug+1gPzgOzoPr4D6oB+2gHzwH78F3/PvgRJ6ok+FEn5gTezKeuJPpxJ/MJ+FkOYkn6/mrZDrJJ+VkO9lPjpPz5Dq5T+pJO+knz8l78p3/PriQF+piuNAX5sJejBfuYrrwF/NFuFgu4sV6/QqfLvJFudgu9ovj4ry4Lu6LetEu+sVz8V58178PbuSNuhlu9I25sTfjjbuZbvzNfBNulpt4s96/c0o3+abcbDf7zXFz3lw39029aTf95rl5b7773wcVWVGVoaIrpmIrY8VVpoqvzJVQWSqxstbfsaZKrpTKVtkrR+WsXJW7Uiut0itP5a189d8HDdlQjaGhG6ZhG2PDNaaGb8yN0FgasbG2HwpSIzdKY2vsjaNxNq7G3aiN1uiNp/E2vvbvg47sqM7Q0R3TsZ2x4zpTx3fmTugsndhZ+w80qZM7pbN19s7ROTtX5+7UTuv0ztN5O1//98GDfFAPw4N+MA/2YXxwD9ODf5gfwsPyEB/W54ex9JAfysP2sD8cD+fD9XA/1If20B+eh/fhe/598CJf1Mvwol/Mi30ZX9zL9OJf5pfwsrzEl/X9QTK95Jfysr3sL8fL+XK93C/1pb30l+flffnefx98yA/1MXzoD/NhP8YP9zF9+I/5I3wsH/Fj/X4ITh/5o3xsH/vH8XF+XB/3R/1oH/3j+Xg/vo8/NArgTLLVhsYAAAAASUVORK5CYII=';
+  const lastTextBeforeImage = (await userTexts(page)).at(-1);
+  const rowsBeforeImage = (await userTexts(page)).length;
+  const requestsBeforeImage = promptRequests.length;
+  const promptsBeforeImage = prompts.length;
+  const imageRow = page.locator(`.transcript-rows img[src="data:image/png;base64,${pixel}"]`);
+  await expect(imageRow).toHaveCount(0);
   await page.locator('fieldset.chat-input-shell input[type="file"]').setInputFiles({
-    name: 'pixel.png', mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'),
+    name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from(pixel, 'base64'),
   });
   await expect(sendSlot(page, 'Send')).toBeEnabled();
   await expect(continueButton).toHaveCount(0);
-  mark('an image alone keeps Send instead of Continue');
   await composer(page).fill('');
+  mark('an image alone keeps Send instead of Continue');
+  await sendSlot(page, 'Send').click();
+  await expect.poll(() => promptRequests.length, { message: 'one ordinary prompt for the image' })
+    .toBe(requestsBeforeImage + 1);
+  const imageRequest = promptRequests.at(-1);
+  assert.equal(imageRequest.message, '', 'an image-only send has no text to inject');
+  assert.notEqual(imageRequest.message, 'continue');
+  assert.equal(imageRequest.images?.length, 1, 'exactly the one picked image');
+  assert.equal(imageRequest.images[0].data, pixel, 'the original image, unmodified');
+  assert.equal(imageRequest.images[0].mimeType, 'image/png');
+  await expect.poll(() => prompts.length, { message: 'the provider is called once for the image' })
+    .toBe(promptsBeforeImage + 1);
+  assert.equal(prompts.at(-1)?.content, '<image_url>', 'the model got the image alone, no text');
+  assert.equal(prompts.at(-1)?.imageUrls.length, 1, 'the provider request has exactly one image');
+  assert.match(prompts.at(-1).imageUrls[0], /^data:image\/png;base64,[A-Za-z0-9+/=]+$/u, 'the image is the picked PNG');
+  await expect.poll(() => imageRow.count(), { message: 'one transcript image row for the send' }).toBe(1);
+  await expect.poll(async () => (await userTexts(page)).length).toBe(rowsBeforeImage);
+  assert.equal((await userTexts(page)).at(-1), lastTextBeforeImage, 'no text row was injected');
+  await expect(continueButton).toBeVisible();
+  mark('the enabled Send sent one ordinary image-only prompt with the original image, no text, and one image row');
+
+  // ── A history edit's cleared draft ───────────────────────────────────────────
+  // "Edit from here" prefills the composer and holds the ordinary submit. Once
+  // the prefilled text is cleared, Continue must stay away: it is an ordinary
+  // non-edit send, and pressing it here would move the branch before prompting.
+  const editRow = page.locator('.transcript-rows [data-entry-id]').filter({
+    has: page.locator('.markdown-user-message', { hasText: 'start fixture session' }),
+  });
+  const rowsBeforeEdit = (await userTexts(page)).length;
+  const requestsBeforeEdit = promptRequests.length;
+  const leafBeforeEdit = (await api(`/api/sessions/${encodeURIComponent(session.id)}`)).leafId;
+  assert.ok(leafBeforeEdit, 'the fixture session has a leaf before the edit');
+  await editRow.hover();
+  await editRow.getByRole('button', { name: 'Edit from here', exact: true }).click();
+  await expect(composer(page)).toHaveValue('start fixture session');
+  await expect(sendSlot(page, 'Send')).toBeEnabled();
+  await expect(continueButton).toHaveCount(0);
+  mark('history edit: the prefilled message keeps the ordinary Send');
+
+  await composer(page).fill('');
+  await expect(sendSlot(page, 'Continue')).toHaveCount(0);
+  await expect(sendSlot(page, 'Send')).toBeDisabled();
+  await delay(300);
+  assert.equal(promptRequests.length, requestsBeforeEdit, 'a cleared edit must not send');
+  const editedLeaf = (await api(`/api/sessions/${encodeURIComponent(session.id)}`)).leafId;
+  assert.equal(editedLeaf, leafBeforeEdit, 'clearing an edit must not move the branch');
+  await expect.poll(async () => (await userTexts(page)).length).toBe(rowsBeforeEdit);
+  await page.screenshot({ path: join(work, 'continue-history-edit.png') });
+  mark('a cleared history edit: no Continue, no prompt, no new row, leaf unchanged');
+
+  // Cancel ends the edit: the now-empty draft offers Continue again.
+  await editRow.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(continueButton).toBeVisible();
+  await expect(continueButton).toBeEnabled();
+  await expect(composer(page)).toHaveValue('');
+  assert.equal((await api(`/api/sessions/${encodeURIComponent(session.id)}`)).leafId, leafBeforeEdit,
+    'cancelling an edit must not move the branch');
+  await expect.poll(async () => (await userTexts(page)).length).toBe(rowsBeforeEdit);
+  mark('cancelling the edit returned the empty draft to Continue, still with no send and no branch');
+
   await page.screenshot({ path: join(work, 'continue-desktop.png') });
   await page.context().close();
 
@@ -537,6 +608,9 @@ await withAcceptanceCleanup(async () => {
   await phone.context().close();
   mark(`390px phone: the label stayed visible at ${Math.round(box.width)}x${Math.round(box.height)} and pressed once`);
 
+  // Next dev may still be starting a worker for the last page as the proof
+  // ends; let the tree settle so the harness's taskkill cannot race it.
+  await delay(1500);
   mark('PASS composer continue acceptance');
 }, async () => {
   try { if (browser) await closeOwnedBrowser(browser); }

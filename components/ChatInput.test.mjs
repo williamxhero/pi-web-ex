@@ -1297,6 +1297,25 @@ test("an existing session's empty draft shows the localized Continue in the send
   assert.doesNotMatch(quoted, /disabled=""/);
   assert.doesNotMatch(quoted, /cursor:not-allowed/);
 
+  // A pending history edit keeps its own submit even once the prefilled text is
+  // cleared: Continue is an ordinary non-edit send (it would navigate the tree
+  // and then prompt), so an empty edit keeps the disabled Send. The prefilled
+  // edit itself is an ordinary draft with the ordinary Send, and cancelling the
+  // edit gives the empty composer Continue back.
+  const editPrefilled = render({ existingSession: true, editingHistory: true }, { value: "start fixture session", images: [] });
+  assert.match(editPrefilled, /title="Send"/);
+  assert.doesNotMatch(editPrefilled, />Continue<\/button>/);
+  assert.doesNotMatch(editPrefilled, /disabled=""/);
+  for (const draft of [{ value: "", images: [] }, { value: "   ", images: [] }]) {
+    const editCleared = render({ existingSession: true, editingHistory: true }, draft);
+    assert.match(editCleared, /title="Send"/, JSON.stringify(draft));
+    assert.doesNotMatch(editCleared, />Continue<\/button>/, JSON.stringify(draft));
+    assert.match(editCleared, /disabled=""/, JSON.stringify(draft));
+    assert.match(editCleared, /cursor:not-allowed/, JSON.stringify(draft));
+  }
+  const cancelledEdit = render({ existingSession: true, editingHistory: false });
+  assert.match(cancelledEdit, />Continue<\/button>/);
+
   // A session whose folder is gone cannot send: the banner's refusal keeps the
   // disabled Send, never a Continue that would be rejected by the server (#13).
   const missingCwd = render({ existingSession: true, missingCwd: "/gone" });

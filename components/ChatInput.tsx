@@ -64,6 +64,11 @@ interface Props {
    * slot instead of a disabled Send (#21). A fresh composer never does.
    */
   existingSession?: boolean;
+  /**
+   * A pending history edit ("Edit from here"): its submit is the ordinary Send,
+   * so Continue is withheld even when the prefilled draft has been cleared.
+   */
+  editingHistory?: boolean;
   onAbort: () => void;
   onSteer?: (message: string, images?: AttachedImage[]) => void;
   /** Sends the draft to a new side chat instead of the running agent. */
@@ -937,7 +942,7 @@ const SEND_SLOT_BUTTON_STYLE: React.CSSProperties = {
 // Memoized: its props hold still while a reply streams or a tool runs, and the
 // chat around it re-renders through both.
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, existingSession, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
+  onSend, existingSession, editingHistory, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -1576,8 +1581,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const hasInputText = Boolean(value.trim());
   const hasDraftContent = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
   // A refused prompt (a missing folder, a loading image) keeps its disabled Send instead.
+  // A pending history edit does too, even with its draft cleared: Continue is an
+  // ordinary non-edit send and would move the branch before prompting.
   const offersContinue = Boolean(existingSession) && !compact && !isStreaming && !hasDraftContent
-    && !missingCwd && pendingImageCount === 0;
+    && !missingCwd && pendingImageCount === 0 && !editingHistory;
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.

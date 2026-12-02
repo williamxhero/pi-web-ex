@@ -48,18 +48,25 @@ node e2e/composer-continue.mjs
 The same standalone shape as the proof above: headless Chromium, a fresh agent
 directory, a loopback-only model provider, no build and no credentials. It opens
 a first session through the composer, then checks the existing session's send
-slot: Continue for an empty or whitespace-only draft on desktop, phone width and
-en/zh-CN/zh-TW; text, image or quoted-session drafts keep the ordinary Send, a
-quoted session alone sending one ordinary reference-only prompt (the provider
-may expand the token) with a new transcript row and no `continue`; a click and
-the focused button's native Enter/Space each send exactly one ordinary
-`continue`; Enter in the blank textarea sends nothing; Enter during a
-controlled IME composition sends nothing; in Ctrl+Enter mode a plain Enter
-stays a line break and the shortcut sends a typed draft; a session whose
-folder is gone shows its banner with no Continue and a disabled Send; an image
-still being read keeps the disabled Send without Continue; Steer / Follow-up
-stay in the slot during a run; and a failed send returns the text to the
-composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
+slot: Continue for an empty draft in English on desktop, in zh-CN and zh-TW, and
+at phone width (zh-TW), while the English desktop run also clears a
+whitespace-only draft to Continue; text, image or quoted-session drafts keep the
+ordinary Send; an image alone clicks that enabled Send and leaves exactly one
+ordinary prompt with the original image and no text, one image row in the
+transcript and no `continue`; a quoted session alone sends one ordinary
+reference-only prompt (the provider may expand the token) with a new transcript
+row and no `continue`; a click and the focused button's native Enter/Space each
+send exactly one ordinary `continue`; opening a history edit's prefilled draft
+keeps the enabled Send, clearing it keeps the disabled Send with no Continue, no
+prompt, no new row and no branch change, and cancelling returns the empty draft
+to Continue; Enter in the blank textarea sends nothing; Enter during a
+controlled IME composition sends nothing (synthetic browser events, not a
+physical IME); in Ctrl+Enter mode a plain Enter stays a line break and the
+shortcut sends a typed draft; a session whose folder is gone shows its banner
+with no Continue and a disabled Send; an image still being read keeps the
+disabled Send without Continue; Steer / Follow-up stay in the slot during a run;
+and a failed send returns the text to the composer as before. Set
+`PI_WEB_TEST_CHROMIUM` to a Chrome executable
 to run it without `npx playwright install chromium`. Pass a new directory path as
 an optional argument to choose where to retain the evidence.
 
