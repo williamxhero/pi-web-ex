@@ -1,0 +1,380 @@
+// Ticket #21 / SPEC #13: an existing session's empty draft continues the chat.
+// The composer's public seam only: the button a user sees and presses, the
+// normal prompt request it makes, and the transcript it leaves. The model is a
+// loopback fixture (no credentials, no real model) and no build is needed.
+//
+//   node e2e/composer-continue.mjs [new-evidence-dir]
+import './spec-10-windows-hide.cjs';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect as playwrightExpect } from 'playwright/test';
+import { closeOwnedBrowser, stopOwnedTree, withAcceptanceCleanup } from './owned-process.mjs';
+
+const expect = playwrightExpect.configure({ timeout: 60_000 });
+const root = fileURLToPath(new URL('..', import.meta.url));
+const work = process.argv[2] ? resolve(process.argv[2]) : await mkdtemp(join(tmpdir(), 'pi-web-ticket21-'));
+if (process.argv[2]) await mkdir(work); // Don't overwrite an earlier run's evidence.
+const agent = join(work, 'agent'), project = join(work, 'project'), home = join(work, 'home');
+for (const dir of [agent, project, home]) await mkdir(dir, { recursive: true });
+await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'alpha', defaultModel: 'plain' }, null, 2));
+const nextLog = createWriteStream(join(work, 'next.log'));
+const events = createWriteStream(join(work, 'proof.log'));
+const mark = (message) => { console.log(message); events.write(`${message}\n`); };
+const deferred = () => {
+  const box = {};
+  box.promise = new Promise((done) => { box.resolve = done; });
+  return box;
+};
+let server, browser, base;
+/** Every ordinary prompt request any tab made, in order. */
+const promptRequests = [];
+
+// A loopback OpenAI-compatible fixture: records the prompt it is given and
+// answers at once, or holds the run open so the composer stays in its
+// streaming state.
+const prompts = [];
+let holdPrompt = null;
+let heldRunStarted = null, heldReleased = null;
+const modelServer = createServer(async (req, res) => {
+  try {
+    assert.equal(req.url, '/v1/chat/completions');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { model, messages } = JSON.parse(raw);
+    // pi sends a user prompt as content blocks; a bare text block is the message.
+    const lastUser = messages.findLast((message) => message.role === 'user').content;
+    const content = typeof lastUser === 'string'
+      ? lastUser
+      : lastUser.map((block) => block.type === 'text' ? block.text : `<${block.type}>`).join('');
+    prompts.push({ model, content });
+    mark(`provider request ${prompts.length}: ${JSON.stringify(content)}`);
+    if (holdPrompt !== null && content === holdPrompt) {
+      heldRunStarted.resolve();
+      await heldReleased.promise;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [delta, finish_reason] of [[{ role: 'assistant', content: `Fixture reply ${prompts.length}` }, null], [{}, 'stop']]) {
+      res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+  } catch (error) {
+    mark(`provider error: ${error.stack}`);
+    res.writeHead(500).end();
+  }
+});
+async function portOf(http) {
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  const port = http.address().port;
+  assert.notEqual(port, 30141);
+  return port;
+}
+function closeHttp(http) {
+  return new Promise((done, fail) => { http.close((error) => error ? fail(error) : done()); http.closeAllConnections(); });
+}
+async function api(path, body) {
+  const response = await fetch(`${base}${path}`, {
+    signal: AbortSignal.timeout(20000),
+    ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify(body) } : {}),
+  });
+  const data = await response.text();
+  assert.ok(response.ok, `${path}: ${response.status} ${data.slice(0, 800)}`);
+  return JSON.parse(data);
+}
+
+await withAcceptanceCleanup(async () => {
+  mark(`evidence=${work} node=${process.version}`);
+  const providerPort = await portOf(modelServer);
+  // The fixture provider runs on loopback only; pi reaches it over HTTP.
+  await writeFile(join(agent, 'models.json'), JSON.stringify({
+    providers: {
+      alpha: {
+        name: 'Alpha local', baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture-only',
+        models: [{ id: 'plain', name: 'Plain local' }],
+      },
+    },
+  }, null, 2));
+  const probe = createServer();
+  const port = await portOf(probe);
+  await closeHttp(probe);
+  base = `http://127.0.0.1:${port}`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
+  const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
+  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), 'dev', '-H', '127.0.0.1', '-p', String(port)];
+  server = spawn(process.execPath, args, {
+    cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...env, USERPROFILE: home, HOME: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', NODE_OPTIONS: `--require "${hide}"` },
+  });
+  server.stdout.pipe(nextLog, { end: false });
+  server.stderr.pipe(nextLog, { end: false });
+  mark(`server=${server.pid} ${JSON.stringify(args)} provider=${providerPort}`);
+  let lastReadyError;
+  const readyBy = Date.now() + 120_000;
+  while (true) {
+    assert.equal(server.exitCode, null, 'Next exited before readiness; see next.log');
+    try {
+      assert.deepEqual((await api('/api/sessions')).sessions, []);
+      break;
+    } catch (error) { lastReadyError = error; }
+    if (Date.now() >= readyBy) throw new Error('Next readiness timed out; see next.log', { cause: lastReadyError });
+    await delay(350);
+  }
+  await api('/api/cwd/validate', { cwd: project });
+
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PI_WEB_TEST_CHROMIUM || undefined,
+    args: ['--disable-background-networking'],
+  });
+  /** A fresh browser profile: its own storage, language and viewport. */
+  const openPage = async ({ locale = 'en-US', viewport = { width: 1440, height: 1000 }, mobile = false } = {}) => {
+    const context = await browser.newContext({ locale, viewport, serviceWorkers: 'block', ...(mobile ? { isMobile: true, hasTouch: true } : {}) });
+    // The UI is real; never send requests to third-party origins in this proof.
+    await context.route((url) => url.origin !== base, (route) => route.abort());
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(60_000);
+    tab.on('request', (request) => {
+      if (request.method() === 'POST' && /\/api\/agent\/[^/]+$/u.test(request.url()) && request.postDataJSON()?.type === 'prompt') {
+        promptRequests.push(request.postDataJSON());
+      }
+    });
+    return tab;
+  };
+  const composer = (tab) => tab.locator('textarea.chat-input-textarea');
+  const sendSlot = (tab, label) => tab.getByRole('button', { name: label, exact: true });
+  const userTexts = (tab) => tab.locator('.markdown-user-message').allTextContents();
+  const openSession = async (tab, suffix) => {
+    await tab.goto(`${base}/${suffix}`, { waitUntil: 'domcontentloaded', timeout: 120_000 });
+    await composer(tab).waitFor();
+  };
+  /** Runs one activation and requires exactly one ordinary prompt request. */
+  const sendsOnePrompt = async (action) => {
+    const before = promptRequests.length;
+    await action();
+    await expect.poll(() => promptRequests.length, { message: 'one prompt request per activation' }).toBe(before + 1);
+    const request = promptRequests.at(-1);
+    assert.equal(request.message, 'continue');
+    await expect.poll(() => prompts.at(-1)?.content).toBe('continue');
+    await expect.poll(() => promptRequests.length).toBe(before + 1);
+    return request;
+  };
+
+  // ── English, desktop: the existing session's empty draft ──────────────────
+  const page = await openPage();
+  await openSession(page, `?cwd=${encodeURIComponent(project)}`);
+  // A fresh composer keeps its disabled Send: Continue never opens a session.
+  await expect(sendSlot(page, 'Continue')).toHaveCount(0);
+  await expect(sendSlot(page, 'Send')).toBeDisabled();
+  mark('fresh composer: no Continue, Send still disabled');
+
+  await composer(page).fill('start fixture session');
+  await sendSlot(page, 'Send').click();
+  await expect.poll(() => prompts.at(-1)?.content).toBe('start fixture session');
+  await expect.poll(() => userTexts(page)).toEqual(['start fixture session']);
+  const session = (await api('/api/sessions')).sessions[0];
+  assert.ok(session?.id, 'the first send created the session');
+  mark(`existing session ${session.id} created by the first send`);
+
+  // The existing session's empty draft: the send slot is Continue, with one
+  // localized value for its text, title and accessible name, and enabled.
+  const continueButton = sendSlot(page, 'Continue');
+  await expect(continueButton).toBeVisible();
+  await expect(continueButton).toBeEnabled();
+  await expect(sendSlot(page, 'Send')).toHaveCount(0);
+  assert.equal(await continueButton.getAttribute('title'), 'Continue');
+  assert.equal(await continueButton.getAttribute('aria-label'), 'Continue');
+  assert.equal((await continueButton.textContent()).trim(), 'Continue');
+  await expect(composer(page)).toHaveValue('');
+  mark('existing session, empty draft: enabled Continue with matching text, title and aria');
+
+  // Click: one ordinary message whose body is exactly "continue", with no draft
+  // written into the composer and no second transcript row.
+  await sendsOnePrompt(() => continueButton.click());
+  await expect.poll(() => userTexts(page)).toEqual(['start fixture session', 'continue']);
+  await expect(composer(page)).toHaveValue('');
+  await expect(sendSlot(page, 'Continue')).toBeVisible();
+  mark('click sent one prompt whose body is exactly "continue"; the composer stayed empty');
+
+  // Native keyboard activation of the focused button: Enter, then Space. Each
+  // run ends with a fresh button, so focus is taken again for every key.
+  const focusIdleContinue = async () => {
+    await expect(sendSlot(page, 'Steer')).toHaveCount(0);
+    await expect(continueButton).toBeVisible();
+    await expect(continueButton).toBeEnabled();
+    await continueButton.focus();
+    assert.equal(await continueButton.evaluate((el) => document.activeElement === el), true,
+      'the button must hold focus for a native key to activate it');
+  };
+  await focusIdleContinue();
+  await sendsOnePrompt(() => page.keyboard.press('Enter'));
+  await expect.poll(() => userTexts(page)).toEqual(['start fixture session', 'continue', 'continue']);
+  await focusIdleContinue();
+  await sendsOnePrompt(() => page.keyboard.press('Space'));
+  await expect.poll(() => userTexts(page)).toEqual(['start fixture session', 'continue', 'continue', 'continue']);
+  await expect(composer(page)).toHaveValue('');
+  mark('focused button: Enter and Space each sent one prompt, exactly "continue"');
+
+  // The session file holds that exact body, not a command and not a padded one.
+  const userMessageBodies = async () => {
+    const entries = await readdir(join(agent, 'sessions'), { recursive: true, withFileTypes: true });
+    const bodies = [];
+    // pi stores a prompt's text as a block when it carries anything else.
+    const flatten = (content) => typeof content === 'string'
+      ? content
+      : (content ?? []).map((block) => block.type === 'text' ? block.text : `<${block.type}>`).join('');
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      const file = join(entry.parentPath ?? entry.path, entry.name);
+      for (const line of (await readFile(file, 'utf8')).split('\n')) {
+        if (!line.trim()) continue;
+        const saved = JSON.parse(line);
+        if (saved.type === 'message' && saved.message?.role === 'user') bodies.push(flatten(saved.message.content));
+      }
+    }
+    return bodies;
+  };
+  await expect.poll(userMessageBodies).toEqual(['start fixture session', 'continue', 'continue', 'continue']);
+  mark('session file: three user messages whose content is exactly "continue"');
+
+  // A real draft keeps the ordinary Send, which sends the user's own words.
+  await composer(page).fill('  own words  ');
+  await expect(continueButton).toHaveCount(0);
+  await expect(sendSlot(page, 'Send')).toBeEnabled();
+  const beforeOwnWords = promptRequests.length;
+  await composer(page).press('Enter');
+  await expect.poll(() => promptRequests.length).toBe(beforeOwnWords + 1);
+  assert.equal(promptRequests.at(-1).message, 'own words');
+  await expect.poll(() => prompts.at(-1)?.content).toBe('own words');
+  await expect.poll(async () => (await userTexts(page)).at(-1)).toBe('own words');
+  mark('a text draft keeps Send and submits the trimmed draft, not "continue"');
+
+  // Whitespace is empty: Continue again, and the spaces are not sent.
+  await composer(page).fill('   ');
+  await expect(continueButton).toBeVisible();
+  await expect(sendSlot(page, 'Send')).toHaveCount(0);
+  await sendsOnePrompt(() => continueButton.click());
+  await expect(composer(page)).toHaveValue('');
+  await expect.poll(async () => (await userTexts(page)).at(-1)).toBe('continue');
+  mark('a whitespace-only draft offered Continue and sent "continue", leaving no spaces behind');
+
+  // A quoted session alone is content: Send, with the quote kept as its payload.
+  await composer(page).fill('#');
+  // The # menu offers the session once its list has loaded; its rows are what Tab accepts.
+  const tabHint = page.getByText('Tab / Enter', { exact: true });
+  await tabHint.waitFor();
+  await tabHint.locator('xpath=../..').getByRole('button').first().waitFor();
+  await composer(page).press('Tab');
+  await expect(composer(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Remove this reference', exact: true })).toBeVisible();
+  await expect(continueButton).toHaveCount(0);
+  // References alone never enabled the ordinary Send; that rule is unchanged.
+  await expect(sendSlot(page, 'Send')).toBeVisible();
+  await expect(sendSlot(page, 'Send')).toBeDisabled();
+  mark('a quoted session alone keeps Send instead of Continue');
+
+  // Removing the quote returns the empty-draft Continue.
+  await page.getByRole('button', { name: 'Remove this reference', exact: true }).click();
+  await expect(continueButton).toBeVisible();
+
+  // While a run is under way the send slot stays Steer / Follow-up.
+  holdPrompt = 'hold the run';
+  heldRunStarted = deferred();
+  heldReleased = deferred();
+  await composer(page).fill('hold the run');
+  await sendSlot(page, 'Send').click();
+  await heldRunStarted.promise;
+  await expect(sendSlot(page, 'Steer')).toBeVisible();
+  await expect(sendSlot(page, 'Follow-up')).toBeVisible();
+  await expect(continueButton).toHaveCount(0);
+  mark('a running session keeps Steer and Follow-up, with no Continue');
+  heldReleased.resolve();
+  await expect(continueButton).toBeVisible();
+  await expect(sendSlot(page, 'Steer')).toHaveCount(0);
+  holdPrompt = null;
+  mark('the run ended and the empty draft offered Continue again');
+
+  // A failed normal send keeps the ordinary recovery: the text comes back to
+  // the composer, and nothing is sent a second time.
+  const failedUrl = `${base}/api/agent/${encodeURIComponent(session.id)}`;
+  const failPrompt = (route) => route.request().postDataJSON()?.type === 'prompt'
+    ? route.fulfill({ status: 500, json: { error: 'fixture failure' } })
+    : route.fallback();
+  await page.route(failedUrl, failPrompt);
+  const beforeFailure = promptRequests.length;
+  const userCountBeforeFailure = (await userTexts(page)).length;
+  await continueButton.click();
+  await expect.poll(() => promptRequests.length).toBe(beforeFailure + 1);
+  await expect(composer(page)).toHaveValue('continue');
+  await expect(sendSlot(page, 'Send')).toBeVisible();
+  await expect.poll(async () => (await userTexts(page)).length).toBe(userCountBeforeFailure);
+  await page.unroute(failedUrl, failPrompt);
+  await composer(page).fill('');
+  await expect(continueButton).toBeVisible();
+  mark('a failed continue returned "continue" to the composer without a second send');
+
+  // An image alone is content too: Send, and no Continue.
+  await page.locator('fieldset.chat-input-shell input[type="file"]').setInputFiles({
+    name: 'pixel.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'),
+  });
+  await expect(sendSlot(page, 'Send')).toBeEnabled();
+  await expect(continueButton).toHaveCount(0);
+  mark('an image alone keeps Send instead of Continue');
+  await composer(page).fill('');
+  await page.screenshot({ path: join(work, 'continue-desktop.png') });
+  await page.context().close();
+
+  // ── Locales: the same value in text, title and aria, and "continue" in body ─
+  for (const [locale, label] of [['zh-CN', '继续'], ['zh-TW', '繼續']]) {
+    const localized = await openPage({ locale });
+    await openSession(localized, `?session=${encodeURIComponent(session.id)}`);
+    const button = sendSlot(localized, label);
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    assert.equal(await button.getAttribute('title'), label);
+    assert.equal(await button.getAttribute('aria-label'), label);
+    assert.equal((await button.textContent()).trim(), label);
+    if (locale === 'zh-CN') {
+      // The language only changes the interface: the message body is still "continue".
+      await button.click();
+      await expect.poll(() => prompts.at(-1)?.content).toBe('continue');
+      await expect.poll(() => promptRequests.at(-1)?.message).toBe('continue');
+      await localized.screenshot({ path: join(work, 'continue-zh-CN.png') });
+    }
+    await localized.context().close();
+    mark(`${locale}: "${label}" in the visible label, title and aria`);
+  }
+
+  // ── A narrow phone: the label stays visible text and the button is pressable ─
+  const phone = await openPage({ locale: 'zh-TW', viewport: { width: 390, height: 844 }, mobile: true });
+  await openSession(phone, `?session=${encodeURIComponent(session.id)}`);
+  const phoneButton = sendSlot(phone, '繼續');
+  await expect(phoneButton).toBeVisible();
+  const box = await phoneButton.boundingBox();
+  assert.ok(box && box.width >= 44 && box.height >= 24, `the label needs room on a phone: ${JSON.stringify(box)}`);
+  assert.equal((await phoneButton.textContent()).trim(), '繼續');
+  await phoneButton.click();
+  await expect.poll(() => prompts.at(-1)?.content).toBe('continue');
+  await expect.poll(() => promptRequests.at(-1)?.message).toBe('continue');
+  await phone.screenshot({ path: join(work, 'continue-phone.png') });
+  await phone.context().close();
+  mark(`390px phone: the label stayed visible at ${Math.round(box.width)}x${Math.round(box.height)} and pressed once`);
+
+  mark('PASS composer continue acceptance');
+}, async () => {
+  try { if (browser) await closeOwnedBrowser(browser); }
+  finally {
+    if (server) await stopOwnedTree(server, nextLog);
+    await closeHttp(modelServer);
+    nextLog.end();
+    events.end();
+  }
+});

@@ -37,6 +37,25 @@ credentials are needed. It retains the printed evidence directory (Next/cleanup
 logs, proof log, scratch settings and screenshot). Pass a new directory path as
 an optional argument to choose where to retain the evidence.
 
+### Focused proof: composer Continue (SPEC #13 / ticket #21)
+
+Run from a checkout with its own installed dependencies and no active dev server:
+
+```sh
+node e2e/composer-continue.mjs
+```
+
+The same standalone shape as the proof above: headless Chromium, a fresh agent
+directory, a loopback-only model provider, no build and no credentials. It opens
+a first session through the composer, then checks the existing session's send
+slot: Continue for an empty or whitespace-only draft on desktop, phone width and
+en/zh-CN/zh-TW; text, image or quoted-session drafts keep Send; a click and the
+focused button's native Enter/Space each send exactly one ordinary `continue`;
+Steer / Follow-up stay in the slot during a run; and a failed send returns the
+text to the composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
+to run it without `npx playwright install chromium`. Pass a new directory path as
+an optional argument to choose where to retain the evidence.
+
 ### Full suite coverage
 
 - A 5,000-message session opens with exactly the last 50 entries, bounded

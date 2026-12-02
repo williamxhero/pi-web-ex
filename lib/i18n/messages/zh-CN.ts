@@ -911,6 +911,7 @@ export const zhCNLocale: LocalePlugin = {
     "chat.modelScopeWarning": "模型范围警告",
     "chat.modelScopeWarnings": "模型范围警告",
     "chat.send": "发送",
+    "chat.continue": "继续",
     "chat.selectionActions": "选中文字的操作",
     "chat.quoteSelection": "引用",
     "chat.askInSideChat": "在侧聊询问",

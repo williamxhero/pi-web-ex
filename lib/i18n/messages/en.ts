@@ -911,6 +911,7 @@ export const enLocale: LocalePlugin = {
     "chat.modelScopeWarning": "Model scope warning",
     "chat.modelScopeWarnings": "Model scope warnings",
     "chat.send": "Send",
+    "chat.continue": "Continue",
     "chat.selectionActions": "Selected text actions",
     "chat.quoteSelection": "Quote",
     "chat.askInSideChat": "Ask in side chat",

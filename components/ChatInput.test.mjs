@@ -889,22 +889,19 @@ test("while a run streams, a bare /mcp opens Settings or is queued as before", a
   assert.deepEqual(await run("", false, { mode: "followup", references: [reference] }), { builtin: [], prompts: [], steered: [token], cleared: 1 });
 });
 
-test("handleSend lets a handled /mcp through while streaming and sends an unowned one when idle", async () => {
-  const run = async (value, { isStreaming, handled }) => {
+test("an ordinary send lets a handled /mcp through while streaming and sends an unowned one when idle", async () => {
+  const run = async (message, { isStreaming, handled }) => {
     const calls = { builtin: [], sent: [] };
-    const handleSend = chatInputCallback("handleSend", {
-      value,
-      attachedImages: [],
-      attachedReferencesRef: { current: [] },
+    const submitPrompt = chatInputCallback("submitPrompt", {
       withSessionReferences: (text) => text,
       onAudioUnlock() {},
       isStreaming,
       offersBuiltinSlashCommandWhileStreaming,
-      runBuiltinCommand: async (message) => { calls.builtin.push(message); return handled; },
+      runBuiltinCommand: async (msg) => { calls.builtin.push(msg); return handled; },
       clearInput() {},
-      onSend: (message) => calls.sent.push(message),
+      onSend: (msg) => calls.sent.push(msg),
     });
-    await handleSend();
+    await submitPrompt(message, [], []);
     return calls;
   };
   assert.deepEqual(await run("/mcp", { isStreaming: true, handled: true }), { builtin: ["/mcp"], sent: [] });
@@ -1251,6 +1248,58 @@ test("a caret inside the text keeps the scroll it had while the box regrows", ()
   };
   autoGrowTextarea(ta);
   assert.equal(ta.scrollTop, 158, "a mid-text caret cannot be positioned, so the old offset stays");
+});
+
+test("an existing session's empty draft shows the localized Continue in the send slot (#21)", () => {
+  const draftKey = "continue-slot";
+  const render = (props = {}, draft = { value: "", images: [] }) => {
+    clearDraft(draftKey);
+    setDraft(draftKey, draft);
+    try {
+      return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(ChatInput, {
+        onSend() {}, onAbort() {}, isStreaming: false, draftKey, ...props,
+      })));
+    } finally {
+      clearDraft(draftKey);
+    }
+  };
+  const session = { id: "quoted-1", title: "Quoted session", cwd: "/w" };
+
+  // An existing session with no draft: the send slot becomes Continue, enabled.
+  const empty = render({ existingSession: true });
+  assert.match(empty, /title="Continue"/);
+  assert.match(empty, /aria-label="Continue"/);
+  assert.match(empty, />Continue<\/button>/);
+  assert.doesNotMatch(empty, /title="Send"/);
+  assert.doesNotMatch(empty, /cursor:not-allowed/);
+
+  // Whitespace is empty: the same Continue, and the button is not disabled.
+  const spaces = render({ existingSession: true }, { value: "   ", images: [] });
+  assert.match(spaces, />Continue<\/button>/);
+  assert.doesNotMatch(spaces, /title="Send"/);
+
+  // Any real content keeps the ordinary Send, already trimmed into the draft.
+  for (const draft of [
+    { value: "keep typing", images: [] },
+    { value: "", images: [{ data: "aGk=", mimeType: "image/png" }] },
+    { value: "", images: [], references: [session] },
+  ]) {
+    const html = render({ existingSession: true }, draft);
+    assert.match(html, /title="Send"/, JSON.stringify(draft));
+    assert.doesNotMatch(html, />Continue<\/button>/, JSON.stringify(draft));
+  }
+
+  // A fresh composer keeps its disabled Send: Continue never opens a session.
+  const fresh = render({});
+  assert.match(fresh, /title="Send"/);
+  assert.doesNotMatch(fresh, /Continue/);
+
+  // A run keeps Steer / Follow-up, and a side chat's compact composer keeps Send.
+  const running = render({ existingSession: true, isStreaming: true, onSteer() {}, onFollowUp() {} });
+  assert.match(running, /aria-label="Steer"/);
+  assert.match(running, /aria-label="Follow-up"/);
+  assert.doesNotMatch(running, /Continue/);
+  assert.match(render({ existingSession: true, compact: true }), /title="Send"/);
 });
 
 test("a programmatic caret at the end scrolls an overflowing box to its bottom, a mid-text caret does not", () => {

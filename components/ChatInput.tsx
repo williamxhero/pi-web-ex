@@ -59,6 +59,11 @@ export interface AttachedImage {
 
 interface Props {
   onSend: (message: string, images?: AttachedImage[]) => void;
+  /**
+   * An existing session's composer: an empty draft offers Continue in the send
+   * slot instead of a disabled Send (#21). A fresh composer never does.
+   */
+  existingSession?: boolean;
   onAbort: () => void;
   onSteer?: (message: string, images?: AttachedImage[]) => void;
   /** Sends the draft to a new side chat instead of the running agent. */
@@ -162,6 +167,8 @@ const TOOL_PRESET_MAP: Record<ToolPresetLabel, ToolPreset> = {
   full: "full",
 };
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
+// The body Continue sends: one ordinary message, exactly `continue` (#21).
+const CONTINUE_MESSAGE = "continue";
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
 
@@ -916,7 +923,7 @@ function paletteCardStyle(active: boolean): React.CSSProperties {
 // Memoized: its props hold still while a reply streams or a tool runs, and the
 // chat around it re-renders through both.
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
+  onSend, existingSession, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, allModelList, onLoadAllModels, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -1508,20 +1515,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
   }, [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  const handleSend = useCallback(async () => {
-    const msg = value.trim();
-    const references = attachedReferencesRef.current;
-    if (!msg && !attachedImages.length && !references.length) return;
+  // Every ordinary send goes through here: Send and Continue.
+  const submitPrompt = useCallback(async (msg: string, images: AttachedImage[], references: SessionReferenceTarget[]) => {
+    if (!msg && !images.length && !references.length) return;
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
     if (builtinAllowed && await runBuiltinCommand(msg)) return;
     // A `!` command runs beside the run, as in pi's TUI; anything else queues.
-    if (isStreaming && !(msg.startsWith("!") && !attachedImages.length)) return;
+    if (isStreaming && !(msg.startsWith("!") && !images.length)) return;
     clearInput();
     // The chips become `[title](#session:id)` tokens at the end of the message,
     // the one form the server expands (lib/session-reference.ts).
-    onSend(withSessionReferences(msg, references), attachedImages.length ? attachedImages : undefined);
-  }, [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+    onSend(withSessionReferences(msg, references), images.length ? images : undefined);
+  }, [isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+
+  const handleSend = useCallback(async () => {
+    await submitPrompt(value.trim(), attachedImages, attachedReferencesRef.current);
+  }, [value, attachedImages, submitPrompt]);
+
+  // Continue: the same ordinary send, with a fixed body and no draft behind it.
+  const handleContinue = useCallback(async () => {
+    await submitPrompt(CONTINUE_MESSAGE, [], []);
+  }, [submitPrompt]);
 
   const slashQuery = slashToken?.query ?? null;
 
@@ -1543,7 +1558,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
-  const canQueueStreamingMessage = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
+  // Any real content is the user's own draft; only an empty one, spaces
+  // included, may offer Continue.
+  const hasDraftContent = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
+  const canQueueStreamingMessage = hasDraftContent;
+  // An existing session with an empty draft continues in the send slot (#21).
+  // One rule on every platform, so a phone reads the word rather than an icon.
+  const offersContinue = Boolean(existingSession) && !compact && !isStreaming && !hasDraftContent;
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
@@ -3321,6 +3342,32 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 </button>
               )}
             </div>
+          ) : offersContinue ? (
+            <button
+              onClick={handleContinue}
+              title={t("chat.continue")}
+              aria-label={t("chat.continue")}
+              style={{
+                flexShrink: 0,
+                alignSelf: "flex-end",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                // The word stays visible on a phone: it is the whole affordance.
+                padding: "7px 12px",
+                background: "var(--accent)",
+                border: "none",
+                borderRadius: 8,
+                color: "var(--accent-contrast)",
+                cursor: "pointer",
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: "-0.01em",
+                whiteSpace: "nowrap",
+                boxShadow: "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)",
+                transition: "background 0.15s, box-shadow 0.15s",
+              }}
+            >
+              {t("chat.continue")}
+            </button>
           ) : (
             <button
               onClick={handleSend}
