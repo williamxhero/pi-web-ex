@@ -167,7 +167,6 @@ const TOOL_PRESET_MAP: Record<ToolPresetLabel, ToolPreset> = {
   full: "full",
 };
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
-// The body Continue sends: one ordinary message, exactly `continue` (#21).
 const CONTINUE_MESSAGE = "continue";
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
@@ -920,6 +919,21 @@ function paletteCardStyle(active: boolean): React.CSSProperties {
   };
 }
 
+// The send slot's buttons share their static chrome; only fill and size differ.
+const SEND_SLOT_BUTTON_STYLE: React.CSSProperties = {
+  flexShrink: 0,
+  alignSelf: "flex-end",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  border: "none",
+  borderRadius: 8,
+  fontSize: 13,
+  fontWeight: 600,
+  letterSpacing: "-0.01em",
+  transition: "background 0.15s, box-shadow 0.15s",
+};
+
 // Memoized: its props hold still while a reply streams or a tool runs, and the
 // chat around it re-renders through both.
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
@@ -953,8 +967,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
     draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
   ));
-  // Images the FileReader has not returned yet. Their Send is disabled, so the
-  // render needs to know: Continue must not stand in for it meanwhile (#21).
+  // Mirrors pendingImageCountRef so Continue stays off while images load (#21).
   const [pendingImageCount, setPendingImageCount] = useState(0);
   // Quoted sessions show as chips beside the images; their `[title](#session:id)`
   // tokens are written into the message only when it is sent (#1716).
@@ -1520,7 +1533,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
   }, [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  // Every ordinary send goes through here: Send and Continue.
   const submitPrompt = useCallback(async (msg: string, images: AttachedImage[], references: SessionReferenceTarget[]) => {
     if (!msg && !images.length && !references.length) return;
     onAudioUnlock?.();
@@ -1538,7 +1550,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     await submitPrompt(value.trim(), attachedImages, attachedReferencesRef.current);
   }, [value, attachedImages, submitPrompt]);
 
-  // Continue: the same ordinary send, with a fixed body and no draft behind it.
   const handleContinue = useCallback(async () => {
     await submitPrompt(CONTINUE_MESSAGE, [], []);
   }, [submitPrompt]);
@@ -1563,15 +1574,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? t(slashQuery ? "chat.match" : "chat.command")
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
-  // Any real content is the user's own draft; only an empty one, spaces
-  // included, may offer Continue.
   const hasDraftContent = hasInputText || attachedImages.length > 0 || attachedReferences.length > 0;
-  const canQueueStreamingMessage = hasDraftContent;
-  // An existing session with an empty draft continues in the send slot (#21).
-  // One rule on every platform, so a phone reads the word rather than an icon.
-  // A missing folder refuses every prompt (#1422), and an image still being
-  // read keeps the ordinary Send disabled: keep that disabled Send rather than
-  // offer a Continue the server would reject or one that drops the image.
+  // A refused prompt (a missing folder, a loading image) keeps its disabled Send instead.
   const offersContinue = Boolean(existingSession) && !compact && !isStreaming && !hasDraftContent
     && !missingCwd && pendingImageCount === 0;
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
@@ -3303,17 +3307,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               {onSteer && (
                 <button
                   onClick={() => sendQueued("steer")}
-                  disabled={!canQueueStreamingMessage}
+                  disabled={!hasDraftContent}
                   title={t("chat.steerHint")}
                   aria-label={t("chat.steer")}
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
                     padding: "7px 12px",
-                    background: canQueueStreamingMessage ? "rgba(234,179,8,0.12)" : "none",
+                    background: hasDraftContent ? "rgba(234,179,8,0.12)" : "none",
                     border: "1px solid rgba(234,179,8,0.35)",
                     borderRadius: 8,
-                    color: canQueueStreamingMessage ? "rgba(180,130,0,1)" : "var(--text-dim)",
-                    cursor: canQueueStreamingMessage ? "pointer" : "not-allowed",
+                    color: hasDraftContent ? "rgba(180,130,0,1)" : "var(--text-dim)",
+                    cursor: hasDraftContent ? "pointer" : "not-allowed",
                     fontSize: 13, fontWeight: 600, letterSpacing: "-0.01em",
                     transition: "background 0.12s",
                   }}
@@ -3327,18 +3331,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               {onFollowUp && (
                 <button
                   onClick={() => sendQueued("followup")}
-                  disabled={!canQueueStreamingMessage}
+                  disabled={!hasDraftContent}
                   title={`${t("chat.followUpHint")} (${isMobile ? "Ctrl/Cmd+" : ""}Alt/Option+Enter)`}
                   aria-label={t("chat.followUp")}
                   aria-keyshortcuts={isMobile ? "Control+Alt+Enter Meta+Alt+Enter" : "Alt+Enter"}
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
                     padding: "7px 12px",
-                    background: canQueueStreamingMessage ? "rgba(129,140,248,0.12)" : "none",
+                    background: hasDraftContent ? "rgba(129,140,248,0.12)" : "none",
                     border: "1px solid rgba(129,140,248,0.35)",
                     borderRadius: 8,
-                    color: canQueueStreamingMessage ? "rgba(99,102,241,1)" : "var(--text-dim)",
-                    cursor: canQueueStreamingMessage ? "pointer" : "not-allowed",
+                    color: hasDraftContent ? "rgba(99,102,241,1)" : "var(--text-dim)",
+                    cursor: hasDraftContent ? "pointer" : "not-allowed",
                     fontSize: 13, fontWeight: 600, letterSpacing: "-0.01em",
                     transition: "background 0.12s",
                   }}
@@ -3357,22 +3361,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               title={t("chat.continue")}
               aria-label={t("chat.continue")}
               style={{
-                flexShrink: 0,
-                alignSelf: "flex-end",
-                display: "flex", alignItems: "center", justifyContent: "center",
+                ...SEND_SLOT_BUTTON_STYLE,
                 // The word stays visible on a phone: it is the whole affordance.
                 padding: "7px 12px",
                 background: "var(--accent)",
-                border: "none",
-                borderRadius: 8,
                 color: "var(--accent-contrast)",
                 cursor: "pointer",
-                fontSize: 13,
-                fontWeight: 600,
-                letterSpacing: "-0.01em",
                 whiteSpace: "nowrap",
                 boxShadow: "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)",
-                transition: "background 0.15s, box-shadow 0.15s",
               }}
             >
               {t("chat.continue")}
@@ -3384,21 +3380,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               title={t("chat.send")}
               aria-label={t("chat.send")}
               style={{
-                flexShrink: 0,
-                alignSelf: "flex-end",
-                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+                ...SEND_SLOT_BUTTON_STYLE,
+                gap: 6,
                 // Mobile: icon-only so the placeholder and draft keep the width.
                 ...(isMobile ? { width: 36, height: 36, padding: 0 } : { padding: "7px 14px" }),
                 background: hasDraftContent ? "var(--accent)" : "var(--bg-panel)",
-                border: "none",
-                borderRadius: 8,
                 color: hasDraftContent ? "var(--accent-contrast)" : "var(--text-dim)",
                 cursor: hasDraftContent ? "pointer" : "not-allowed",
-                fontSize: 13,
-                fontWeight: 600,
-                letterSpacing: "-0.01em",
                 boxShadow: hasDraftContent ? "0 1px 3px color-mix(in srgb, var(--accent) 25%, transparent)" : "none",
-                transition: "background 0.15s, box-shadow 0.15s",
               }}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
