@@ -1,7 +1,23 @@
-import { DefaultResourceLoader, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
+
+/** No request or process cwd: load only the SDK's user-level resources. */
+export async function loadGlobalSkills(): Promise<Pick<SkillsResponse, "skills" | "diagnostics">> {
+  const agentDir = getAgentDir();
+  const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+  const loader = new DefaultResourceLoader({
+    cwd: agentDir,
+    agentDir,
+    settingsManager,
+    noExtensions: true,
+    noContextFiles: true,
+  });
+  await loader.reload();
+  const { skills, diagnostics } = loader.getSkills();
+  return { skills: skills as SkillInfo[], diagnostics };
+}
 
 export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResponse> {
   const agentDir = getAgentDir();

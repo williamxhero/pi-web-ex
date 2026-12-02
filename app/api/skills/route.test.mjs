@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { createJiti } from "jiti";
 
@@ -90,13 +90,191 @@ test("suggestion preference persists by loaded file without editing the skill", 
   assert.equal(await readFile(initial.filePath, "utf8"), original);
 });
 
-function patchSkills(body) {
+test("GET without cwd lists SDK global skills but not the process project's skills", async () => {
+  const { filePath, cwd, projectSkill } = await globalFixtures();
+  const localToAgentDir = await writeSkill(join(agentDir, ".pi", "skills"), "fixture-agent-dir-project-only");
+  const originalCwd = process.cwd();
+  let response;
+  try {
+    process.chdir(cwd);
+    response = await GET(new Request("http://localhost/api/skills"));
+  } finally {
+    process.chdir(originalCwd);
+  }
+  assert.equal(response.status, 200);
+  const { skills } = await response.json();
+  assert.equal(skills.find((skill) => skill.filePath === filePath)?.showInSuggestions, true);
+  assert.ok(!skills.some((skill) => skill.filePath === projectSkill || skill.filePath === localToAgentDir));
+  const denied = await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(join(root, "not-allowed"))}`));
+  assert.equal(denied.status, 403);
+});
+
+test("PUT without cwd changes only global skill suggestions, not project skills or files", async () => {
+  const { filePath, cwd, projectSkill } = await globalFixtures();
+  const original = await readFile(filePath, "utf8");
+  const save = (fields) => PUT(new Request("http://localhost/api/skills", {
+    method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ filePath, showInSuggestions: false, ...fields }),
+  }));
+  assert.equal((await save({})).status, 200);
+  const project = await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`));
+  assert.equal(project.status, 200);
+  const { skills } = await project.json();
+  assert.equal(skills.find((skill) => skill.filePath === filePath)?.showInSuggestions, false);
+  assert.equal(skills.find((skill) => skill.filePath === projectSkill)?.showInSuggestions, true);
+  assert.equal((await save({ filePath: projectSkill, sessionId: "not-a-session" })).status, 403);
+  assert.equal((await save({ filePath: projectSkill, cwd: "" })).status, 403);
+  const unlisted = await writeSkill(join(agentDir, "unlisted"), "fixture-not-loaded");
+  assert.equal((await save({ filePath: unlisted })).status, 403);
+  const wrongCwd = join(root, "not-allowed");
+  assert.equal((await save({ cwd: wrongCwd, sessionId: "stale-session" })).status, 200);
+  assert.equal((await save({ cwd: wrongCwd, filePath: projectSkill })).status, 403);
+  assert.equal((await save({ cwd: wrongCwd, filePath: unlisted })).status, 403);
+  const untrustedCwd = join(root, "allowed-but-untrusted");
+  const untrustedSkill = await writeSkill(join(untrustedCwd, ".agents", "skills"), "fixture-untrusted");
+  allowFileRoot(untrustedCwd);
+  assert.equal((await save({ cwd: untrustedCwd, filePath: untrustedSkill })).status, 403);
+  const crossOrigin = await PUT(new Request("http://localhost/api/skills", {
+    method: "PUT", headers: { host: "localhost", origin: "https://other.example", "content-type": "application/json" },
+    body: JSON.stringify({ cwd: wrongCwd, filePath, showInSuggestions: true }),
+  }));
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await save({ cwd: 42 })).status, 400);
+  assert.equal((await save({ showInSuggestions: true })).status, 200);
+  assert.equal(await readFile(filePath, "utf8"), original);
+});
+
+async function globalFixtures() {
+  const cwd = join(root, "global-test-project");
+  const projectSkill = await writeSkill(join(cwd, ".agents", "skills"), "fixture-project-only");
+  const filePath = await writeSkill(join(agentDir, "configured"), "fixture-global-path");
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ skills: ["configured"] }));
+  allowFileRoot(cwd);
+  const { trustProject } = await jiti.import("../../../lib/project-trust.ts");
+  trustProject(cwd, agentDir);
+  return { filePath, cwd, projectSkill };
+}
+
+function patchSkills(body, headers = {}) {
   return PATCH(new Request("http://localhost/api/skills", {
     method: "PATCH",
-    headers: { "content-type": "application/json" },
+    headers: { host: "localhost", "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   }));
 }
+
+test("PATCH edits only the exact listed file in a linked global install", async (t) => {
+  const name = "linked-global-toggle";
+  const external = join(root, "linked-global-external");
+  const realFile = await writeSkill(external, name);
+  const installedDir = join(agentDir, "skills", name);
+  const filePath = join(installedDir, "SKILL.md");
+  await mkdir(join(agentDir, "skills"), { recursive: true });
+  await symlink(join(external, name), installedDir, "junction");
+  const original = await readFile(realFile, "utf8");
+  const arbitrary = join(installedDir, "notes.md");
+  await writeFile(arbitrary, original);
+  const unlisted = await writeSkill(external, "unlisted-global-toggle");
+  const unlistedBefore = await readFile(unlisted, "utf8");
+  const listed = async () => (await (await GET(new Request("http://localhost/api/skills"))).json()).skills.find((skill) => skill.name === name);
+  assert.equal((await listed()).filePath, filePath);
+  const before = await stat(realFile);
+  assert.equal((await patchSkills({ filePath, disableModelInvocation: false })).status, 200);
+  assert.equal((await stat(realFile)).mtimeMs, before.mtimeMs);
+  assert.equal(await readFile(realFile, "utf8"), original);
+  assert.equal((await patchSkills({ filePath, disableModelInvocation: true })).status, 200);
+  assert.equal(await readFile(realFile, "utf8"), original.replace("---\n", "---\ndisable-model-invocation: true\n"));
+  assert.equal((await listed()).disableModelInvocation, true);
+  const hiddenBody = await readFile(realFile, "utf8");
+  const put = await PUT(new Request("http://localhost/api/skills", {
+    method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ filePath, showInSuggestions: false }),
+  }));
+  assert.equal(put.status, 200);
+  assert.equal(await readFile(realFile, "utf8"), hiddenBody);
+  assert.equal((await listed()).showInSuggestions, false);
+
+  const response = await patchSkills({ filePaths: [arbitrary, realFile, unlisted, filePath], disableModelInvocation: false });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).results, [
+    { filePath: arbitrary, error: "Access denied" },
+    { filePath: realFile, error: "Access denied" },
+    { filePath: unlisted, error: "Access denied" },
+    { filePath },
+  ]);
+  assert.equal(await readFile(realFile, "utf8"), original);
+  assert.equal(await readFile(arbitrary, "utf8"), original);
+  assert.equal(await readFile(unlisted, "utf8"), unlistedBefore);
+  const enabledSkill = await listed();
+  assert.equal(enabledSkill.disableModelInvocation, false);
+  assert.equal(enabledSkill.showInSuggestions, false);
+
+  // Retarget the formerly authorized leaf. SDK inventory alone still lists it.
+  const unrelatedDoc = join(external, "unrelated.md");
+  await writeFile(unrelatedDoc, original);
+  await rm(realFile);
+  // A file symlink on Windows can require Developer Mode or elevation. A
+  // hard link is also a redirect and exercises that boundary without either.
+  const { link } = await import("node:fs/promises");
+  await link(unrelatedDoc, realFile);
+  assert.equal((await listed()).filePath, filePath);
+  assert.equal((await patchSkills({ filePath, disableModelInvocation: true })).status, 403);
+  assert.deepEqual((await (await patchSkills({ filePaths: [filePath], disableModelInvocation: true })).json()).results,
+    [{ filePath, error: "Access denied" }]);
+  assert.equal(await readFile(unrelatedDoc, "utf8"), original);
+
+  await t.test("a file symlink is not a directory install link", async (leafTest) => {
+    await rm(realFile);
+    try {
+      await symlink(unrelatedDoc, realFile, "file");
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+      leafTest.skip("Windows file symlinks require Developer Mode or elevation; hard link tested above");
+      return;
+    }
+    assert.equal((await listed()).filePath, filePath);
+    assert.equal((await patchSkills({ filePath, disableModelInvocation: true })).status, 403);
+    assert.equal(await readFile(unrelatedDoc, "utf8"), original);
+  });
+});
+
+test("PATCH keeps the existing project boundary even when a project lists a linked skill", async () => {
+  const cwd = join(root, "linked-project");
+  const skillsDir = join(cwd, ".agents", "skills");
+  const local = await writeSkill(skillsDir, "local-project-toggle");
+  const name = "linked-project-toggle";
+  const realFile = await writeSkill(join(root, "linked-project-external"), name);
+  const before = await readFile(realFile, "utf8");
+  const linked = join(skillsDir, name);
+  const filePath = join(linked, "SKILL.md");
+  await symlink(dirname(realFile), linked, "junction");
+  allowFileRoot(cwd);
+  const { trustProject } = await jiti.import("../../../lib/project-trust.ts");
+  trustProject(cwd, agentDir);
+  const inventory = await (await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`))).json();
+  assert.equal(inventory.skills.find((skill) => skill.name === name)?.filePath, filePath);
+  const response = await patchSkills({ cwd, filePaths: [filePath, local], disableModelInvocation: true });
+  assert.deepEqual((await response.json()).results, [{ filePath, error: "Access denied" }, { filePath: local }]);
+  assert.equal(await readFile(realFile, "utf8"), before);
+  assert.match(await readFile(local, "utf8"), /disable-model-invocation: true/);
+});
+
+test("PATCH rejects untrusted, non-JSON, and malformed single requests without editing", async () => {
+  const filePath = await writeSkill(join(agentDir, "skills"), "patch-validation");
+  const before = await readFile(filePath, "utf8");
+  const valid = { filePath, disableModelInvocation: true };
+  assert.equal((await patchSkills(valid, { origin: "http://localhost:1234" })).status, 403);
+  assert.equal((await patchSkills(valid, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await PATCH(new Request("http://localhost/api/skills", {
+    method: "PATCH", headers: { host: "localhost", "content-type": "application/json" }, body: "{",
+  }))).status, 400);
+  for (const malformed of [null, [], { filePath }, { ...valid, filePath: 1 },
+    { ...valid, filePath: "relative.md" }, { ...valid, filePaths: [filePath] },
+    { filePaths: [], disableModelInvocation: true }]) {
+    assert.equal((await patchSkills(malformed)).status, 400);
+  }
+  assert.equal(await readFile(filePath, "utf8"), before);
+});
 
 function deleteSkill(body) {
   return DELETE(new Request("http://localhost/api/skills", {

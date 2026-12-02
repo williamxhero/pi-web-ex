@@ -744,9 +744,15 @@ export function ConfigDetail({ children, style }: { children: ReactNode; style?:
   );
 }
 
-export function ConfigFooter({ status, children }: { status?: ReactNode; children?: ReactNode }) {
+export function ConfigFooter({ leading, status, children, className }: {
+  leading?: ReactNode;
+  status?: ReactNode;
+  children?: ReactNode;
+  className?: string;
+}) {
   return (
-    <footer className="config-footer">
+    <footer className={className ? `config-footer ${className}` : "config-footer"}>
+      {leading}
       <div className="config-footer-status">{status}</div>
       <div className="config-footer-actions">{children}</div>
     </footer>
@@ -811,6 +817,7 @@ export function ConfigSwitch({
   loading = false,
   size = "default",
   label,
+  labelledBy,
   describedBy,
   onChange,
 }: {
@@ -819,6 +826,8 @@ export function ConfigSwitch({
   loading?: boolean;
   size?: "default" | "small";
   label: string;
+  /** The id of the visible text that names the switch, where a row shows one. */
+  labelledBy?: string;
   /** The id of visible text about the switch, such as why it is disabled; never only its tooltip. */
   describedBy?: string;
   onChange: (checked: boolean) => void;
@@ -830,7 +839,8 @@ export function ConfigSwitch({
       role="switch"
       aria-checked={checked}
       aria-busy={loading || undefined}
-      aria-label={label}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
       aria-describedby={describedBy}
       title={label}
       disabled={inactive}

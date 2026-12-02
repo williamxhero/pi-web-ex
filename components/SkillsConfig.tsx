@@ -1,7 +1,7 @@
 "use client";
 
 import { matchSlashItems } from "@/lib/slash-matcher";
-import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type {
   SkillContentResponse,
@@ -23,7 +23,6 @@ import {
   ConfigAddSourceHeading,
   ConfigButton,
   ConfigDetail,
-  ConfigDetailActions,
   ConfigDetailHeader,
   ConfigDetailHeaderInfo,
   ConfigDetailStack,
@@ -67,6 +66,20 @@ function scopeLabel(scope: SkillScope, t: Translate): string {
   return t("skills.scope.path");
 }
 
+/**
+ * Whether this panel may save the skill's model visibility. A session-discovered
+ * skill has no file the static editor may rewrite; without a session the list is
+ * only the global inventory, whose registered folder links the route writes
+ * without a cwd, so a skill from anywhere else still needs one.
+ */
+export function modelToggleEligible(
+  skill: Pick<Skill, "sessionOnly" | "sourceInfo">,
+  cwd: string | null,
+): boolean {
+  if (skill.sessionOnly) return false;
+  return Boolean(cwd) || sourceLabel(skill as Skill) === "global";
+}
+
 export function orderSkillsByDormancy<
   T extends Pick<Skill, "disableModelInvocation">,
 >(skills: T[]): T[] {
@@ -93,6 +106,46 @@ export function applySkillToggleResults<
   const changed = new Set(results.filter((result) => !result.error).map((result) => result.filePath));
   return skills.map((skill) =>
     changed.has(skill.filePath) ? { ...skill, disableModelInvocation } : skill,
+  );
+}
+
+/**
+ * A group heading's model-visibility switch. The visible word before its count
+ * says which setting the switch changes, so a heading's switch never reads as
+ * an unrelated toggle, and it counts only the skills this panel can save.
+ */
+export function SkillGroupModelSwitch({
+  label,
+  skills,
+  cwd,
+  busy = false,
+  loading = false,
+  onChange,
+}: {
+  label: string;
+  skills: Skill[];
+  cwd: string | null;
+  busy?: boolean;
+  loading?: boolean;
+  onChange: (enabled: boolean, targets: Skill[]) => void;
+}) {
+  const { t } = useI18n();
+  const editable = skills.filter((skill) => modelToggleEligible(skill, cwd));
+  if (editable.length === 0) return null;
+  const visible = editable.filter((skill) => !skill.disableModelInvocation).length;
+  const allVisible = visible === editable.length;
+  return (
+    <>
+      <span className="config-sidebar-group-model">{t("skills.modelShort")}</span>
+      <ConfigSidebarGroupSwitch
+        enabled={visible}
+        total={editable.length}
+        disabled={busy}
+        loading={loading}
+        label={t(allVisible ? "skills.groupSwitchOn" : "skills.groupSwitchOff", { group: label })}
+        onChange={(enabled) => onChange(enabled, editable)}
+      />
+    </>
   );
 }
 
@@ -137,7 +190,7 @@ export function resolveSkillLink(href: string, fromDocument: string): { document
   return { document: parts.join("/"), anchor };
 }
 
-function SkillDetail({
+export function SkillDetail({
   skill,
   cwd,
   onToggle,
@@ -155,7 +208,7 @@ function SkillDetail({
   onUpdate,
 }: {
   skill: Skill;
-  cwd: string;
+  cwd: string | null;
   onToggle: (skill: Skill) => void;
   onToggleSuggestions: (skill: Skill) => void;
   savingSuggestions: boolean;
@@ -173,6 +226,8 @@ function SkillDetail({
   const { t } = useI18n();
   const label = sourceLabel(skill);
   const enabled = !skill.disableModelInvocation;
+  const modelLabelId = useId();
+  const suggestionLabelId = useId();
   const [instructions, setInstructions] = useState<string | null>(null);
   const [instructionsError, setInstructionsError] = useState<string | null>(null);
   // Documents opened from the instructions' links; the last one shows.
@@ -201,7 +256,7 @@ function SkillDetail({
   }, [instructions, instructionsError, anchorRequest]);
 
   useEffect(() => {
-    if (skill.sessionOnly) return;
+    if (!cwd || skill.sessionOnly) return;
     const controller = new AbortController();
     setInstructions(null);
     setInstructionsError(null);
@@ -226,48 +281,46 @@ function SkillDetail({
 
   return (
     <ConfigDetailStack>
-      {/* Path + tag + toggle, with a stable status row below. */}
       <div className="skill-detail-heading">
         <ConfigDetailHeader>
           <ConfigDetailHeaderInfo>
             <ConfigScopeTag scope={label}>{scopeLabel(label, t)}</ConfigScopeTag>
             <span className="config-detail-path">
-              {label === "project" ? displayPathWithin(skill.filePath, cwd) : shortenPath(skill.filePath)}
+              {label === "project" && cwd ? displayPathWithin(skill.filePath, cwd) : shortenPath(skill.filePath)}
             </span>
           </ConfigDetailHeaderInfo>
-          <ConfigDetailActions>
-            {!skill.sessionOnly && <ConfigSwitch
-              checked={enabled}
-              loading={toggling}
-              label={enabled ? t("i18n.visibleInPrompt") : t("i18n.hiddenFromPrompt")}
-              onChange={() => onToggle(skill)}
-            />}
+        </ConfigDetailHeader>
+        <div className="skill-toggle-strip">
+          {modelToggleEligible(skill, cwd) && (
+            <div className="skill-toggle-control">
+              <span className="skill-toggle-label" id={modelLabelId}>{t("skills.modelPrompt")}</span>
+              <ConfigSwitch
+                checked={enabled}
+                loading={toggling}
+                label={t("skills.modelPrompt")}
+                labelledBy={modelLabelId}
+                onChange={() => onToggle(skill)}
+              />
+            </div>
+          )}
+          <div className="skill-toggle-control">
+            <span className="skill-toggle-label" id={suggestionLabelId}>{t("skills.hideFromSuggestions")}</span>
             <ConfigSwitch
-              checked={skill.showInSuggestions !== false}
+              checked={skill.showInSuggestions === false}
               loading={savingSuggestions}
-              label={t("skills.showInSuggestions")}
+              label={t("skills.hideFromSuggestions")}
+              labelledBy={suggestionLabelId}
               onChange={() => onToggleSuggestions(skill)}
             />
-          </ConfigDetailActions>
-        </ConfigDetailHeader>
-        <div className="skill-detail-status-row">
-          {!enabled && (
-            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-              {t("i18n.hiddenButInvocable")}
-            </span>
-          )}
-          {saveError && (
-            <span style={{ fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>
-              {saveError}
-            </span>
-          )}
-          {suggestionError && <span role="alert">{suggestionError}</span>}
-          {deleteError && (
-            <span role="alert" style={{ fontSize: 12, color: "#f87171", overflowWrap: "anywhere" }}>
-              {deleteError}
-            </span>
-          )}
+          </div>
         </div>
+        {(saveError || suggestionError || deleteError) && (
+          <div className="skill-detail-status-row">
+            {saveError && <span role="alert">{t("skills.modelVisibilitySaveFailed")}: {saveError}</span>}
+            {suggestionError && <span role="alert">{t("skills.suggestionSaveFailed", { error: suggestionError })}</span>}
+            {deleteError && <span role="alert">{deleteError}</span>}
+          </div>
+        )}
       </div>
 
       {skill.install?.skillsShUrl && (
@@ -292,7 +345,7 @@ function SkillDetail({
             <span className="skill-version-value">
               {shortVersion(updateStatus?.currentVersion ?? skill.install.versionHash, t("i18n.unknown"))}
             </span>
-            {skill.install.canCheckForUpdates && (
+            {cwd && skill.install.canCheckForUpdates && (
               <ConfigButton
                 size="small"
                 onClick={onCheckUpdate}
@@ -355,7 +408,7 @@ function SkillDetail({
         </span>
       </ConfigField>
 
-      {!skill.sessionOnly && <ConfigField label={t("skills.instructions")} ref={instructionsRef}>
+      {cwd && !skill.sessionOnly && <ConfigField label={t("skills.instructions")} ref={instructionsRef}>
         {documents.length > 0 && (
           <ConfigDetailHeader>
             <ConfigDetailHeaderInfo>
@@ -367,7 +420,7 @@ function SkillDetail({
           </ConfigDetailHeader>
         )}
         {instructionsError ? (
-          <span role="alert" className="skill-instructions-status is-error">{instructionsError}</span>
+          <span role="alert" className="skill-instructions-status is-error">{t("skills.instructionsLoadFailed")}: {instructionsError}</span>
         ) : instructions === null ? (
           <span role="status" className="skill-instructions-status">{t("i18n.loading")}</span>
         ) : instructions ? (
@@ -660,7 +713,7 @@ export function SkillsConfig({
   trust,
   sessionId,
 }: {
-  cwd: string;
+  cwd: string | null;
   sessionId?: string | null;
   onClose: () => void;
   embedded?: boolean;
@@ -673,9 +726,9 @@ export function SkillsConfig({
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("skills", cwd));
   const [toggling, setToggling] = useState<Set<string>>(new Set());
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ filePath: string; message: string } | null>(null);
   const [skillFilter, setSkillFilter] = useState("");
-  const [suggestionSave, setSuggestionSave] = useState<{ cwd: string; filePath: string; pending: boolean; error: string | null } | null>(null);
+  const [suggestionSave, setSuggestionSave] = useState<{ cwd: string | null; filePath: string; pending: boolean; error: string | null } | null>(null);
   const suggestionBusy = useRef(false);
   const liveCwd = useRef(cwd);
   useLayoutEffect(() => { liveCwd.current = cwd; }, [cwd]);
@@ -696,9 +749,12 @@ export function SkillsConfig({
     setLoading(true);
     setError(null);
     try {
-      const query = new URLSearchParams({ cwd });
-      if (sessionId) query.set("sessionId", sessionId);
-      const res = await fetch(`/api/skills?${query}`);
+      const query = new URLSearchParams();
+      if (cwd) {
+        query.set("cwd", cwd);
+        if (sessionId) query.set("sessionId", sessionId);
+      }
+      const res = await fetch(cwd ? `/api/skills?${query}` : "/api/skills");
       const d = await readJsonOrThrow<Partial<SkillsResponse>>(res);
       const list = d.skills ?? [];
       setSkills(list);
@@ -874,7 +930,7 @@ export function SkillsConfig({
       });
       const d = (await res.json()) as { success?: boolean; error?: string };
       if (!res.ok || d.error) {
-        setSaveError(d.error ?? `HTTP ${res.status}`);
+        setSaveError({ filePath: skill.filePath, message: d.error ?? `HTTP ${res.status}` });
         return;
       }
       setSkills((prev) =>
@@ -885,7 +941,7 @@ export function SkillsConfig({
         ),
       );
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError({ filePath: skill.filePath, message: String(e) });
     } finally {
       setToggling((s) => {
         const n = new Set(s);
@@ -949,13 +1005,13 @@ export function SkillsConfig({
     try {
       const response = await fetch("/api/skills", {
         method: "PUT", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cwd, sessionId, filePath, showInSuggestions }),
+        body: JSON.stringify({ ...(cwd ? { cwd, sessionId } : {}), filePath, showInSuggestions }),
       });
       await readJsonOrThrow(response);
       if (liveCwd.current === cwd) setSkills((list) => list.map((item) => item.filePath === filePath ? { ...item, showInSuggestions } : item));
       setSuggestionSave(null);
     } catch (error) {
-      setSuggestionSave({ cwd, filePath, pending: false, error: t("skills.suggestionSaveFailed", { error: String(error) }) });
+      setSuggestionSave({ cwd, filePath, pending: false, error: errorMessage(error) });
     } finally {
       suggestionBusy.current = false;
     }
@@ -968,7 +1024,7 @@ export function SkillsConfig({
   const bulkBusy = loading || toggling.size > 0 || updatingSkill !== null;
 
   return (
-    <ConfigPanelShell embedded={embedded} title={t("common.skills")} subtitle={shortenPath(cwd)} closeLabel={t("i18n.close")} onClose={onClose}>
+    <ConfigPanelShell embedded={embedded} title={t("common.skills")} subtitle={cwd ? shortenPath(cwd) : undefined} closeLabel={t("i18n.close")} onClose={onClose}>
 
         {!projectResourcesLoaded && <ConfigTrustNotice message={t("trust.skillsNotLoaded")} />}
 
@@ -1068,22 +1124,17 @@ export function SkillsConfig({
                     ({ label: grpLabel, skills: grpSkills }) => {
                       const rows = orderSkillsByDormancy(grpSkills).filter((skill) => !matchedSkillPaths || matchedSkillPaths.has(skill.filePath));
                       if (!rows.length) return null;
-                      const editable = grpSkills.filter((skill) => !skill.sessionOnly);
-                      const visible = editable.filter((skill) => !skill.disableModelInvocation).length;
-                      const allVisible = visible === editable.length;
                       return (
                         <div key={grpLabel} className="config-sidebar-group">
                           <ConfigSidebarGroupLabel
-                            aside={
-                              editable.length > 0 && <ConfigSidebarGroupSwitch
-                                enabled={visible}
-                                total={editable.length}
-                                disabled={bulkBusy}
-                                loading={bulkGroup === grpLabel}
-                                label={t(allVisible ? "skills.groupSwitchOn" : "skills.groupSwitchOff", { group: grpLabel })}
-                                onChange={(enabled) => void setGroupSkills(grpLabel, editable, enabled)}
-                              />
-                            }
+                            aside={<SkillGroupModelSwitch
+                              label={grpLabel}
+                              skills={grpSkills}
+                              cwd={cwd}
+                              busy={bulkBusy}
+                              loading={bulkGroup === grpLabel}
+                              onChange={(enabled, targets) => void setGroupSkills(grpLabel, targets, enabled)}
+                            />}
                           >
                             {grpLabel}
                           </ConfigSidebarGroupLabel>
@@ -1097,18 +1148,18 @@ export function SkillsConfig({
               )}
             </ConfigSidebarList>
             {/* Add skill button */}
-            <ConfigListAction
+            {cwd && <ConfigListAction
                 onClick={() => setAddMode(true)}
                 active={addMode}
               >
                  {t("i18n.addSkill")}
-            </ConfigListAction>
+            </ConfigListAction>}
           </ConfigSidebar>
 
           {/* Right: detail or add panel */}
           <ConfigDetail>
             <ConfigDetailStack className="is-fill">
-              {addMode ? (
+              {cwd && addMode ? (
               <AddSkillPanel
                 cwd={cwd}
                 projectResourcesLoaded={projectResourcesLoaded}
@@ -1138,7 +1189,7 @@ export function SkillsConfig({
                 savingSuggestions={suggestionSave?.pending === true}
                 suggestionError={suggestionSave?.cwd === cwd && suggestionSave.filePath === selectedSkill.filePath ? suggestionSave.error : null}
                 toggling={toggling.has(selectedSkill.filePath)}
-                saveError={saveError}
+                saveError={saveError?.filePath === selectedSkill.filePath ? saveError.message : null}
                 deleteError={deleteError}
                 updateStatus={
                   updateKey(selectedSkill)
@@ -1163,7 +1214,19 @@ export function SkillsConfig({
         </ConfigSplitView>
 
         {/* Footer */}
-        <ConfigFooter status={
+        <ConfigFooter
+          className="skills-config-footer"
+          leading={
+            <input
+              className="config-add-source-input skills-config-filter"
+              type="search"
+              aria-label={t("skills.filter")}
+              placeholder={t("skills.filter")}
+              value={skillFilter}
+              onChange={(event) => setSkillFilter(event.target.value)}
+            />
+          }
+          status={
             Object.values(updateStatuses).filter(
               (status) => status.state === "update-available",
             ).length > 0 && (
@@ -1182,8 +1245,7 @@ export function SkillsConfig({
             )}
         >
           {!embedded && <ConfigButton onClick={onClose}>{t("i18n.close")}</ConfigButton>}
-          <input type="search" aria-label={t("skills.filter")} placeholder={t("skills.filter")} value={skillFilter} onChange={(event) => setSkillFilter(event.target.value)} />
-          {!addMode && selectedSkill && !selectedSkill.sessionOnly && (
+          {cwd && !addMode && selectedSkill && !selectedSkill.sessionOnly && (
             <ConfigButton
               variant="danger"
               onClick={() => void deleteSkill(selectedSkill)}
@@ -1192,7 +1254,7 @@ export function SkillsConfig({
               {deleting ? t("skills.deleting") : t("skills.delete")}
             </ConfigButton>
           )}
-          {skills.some((skill) => Boolean(skill.install)) && (
+          {cwd && skills.some((skill) => Boolean(skill.install)) && (
             <ConfigButton variant="secondary" onClick={() => void checkForUpdates()} disabled={checkingAll || updatingSkill !== null}>
               {checkingAll ? t("i18n.checking") : t("i18n.checkUpdates")}
             </ConfigButton>

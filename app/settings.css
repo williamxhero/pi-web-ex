@@ -21,6 +21,7 @@
 }
 
 .config-panel-surface {
+  --config-sidebar-width: 240px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -105,7 +106,7 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  width: 240px;
+  width: var(--config-sidebar-width);
   min-height: 0;
   border-right: 1px solid var(--border);
   background: var(--bg-panel);
@@ -1050,6 +1051,11 @@
   outline: none;
 }
 
+.config-add-source-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* The paste box of Settings › MCP: a whole config fits, and it grows by hand, never sideways. */
 .config-add-source-input.is-multiline {
   height: auto;
@@ -1151,14 +1157,43 @@
   gap: 4px;
 }
 
-.skill-detail-status-row {
+/* Wrap whole label/switch pairs together if the pane is too narrow. */
+.skill-toggle-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  gap: 6px 20px;
+}
+
+.skill-toggle-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.skill-toggle-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The heading's own word for what its switch changes: a group's count and
+   switch are a model setting, never an unrelated toggle. */
+.config-sidebar-group-model {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.skill-detail-status-row {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  min-height: 16px;
-  text-align: right;
+  font-size: 12px;
+  color: #f87171;
+  overflow-wrap: anywhere;
 }
 
 /* A plugin's own settings file, at the bottom of its detail pane: one row per
@@ -1504,6 +1539,20 @@
 
 .config-footer-actions .config-button-default {
   min-width: 96px;
+}
+
+.skills-config-footer {
+  padding-left: 0;
+}
+
+.skills-config-footer .skills-config-filter {
+  flex: none;
+  width: var(--config-sidebar-width);
+}
+
+.skills-config-footer .config-footer-actions {
+  flex-shrink: 1;
+  flex-wrap: wrap;
 }
 
 .config-button {
@@ -2476,6 +2525,33 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     row-gap: 6px;
+  }
+
+  .skills-config-footer {
+    flex-wrap: wrap;
+    padding-left: 14px;
+  }
+
+  .skills-config-footer .skills-config-filter {
+    width: 100%;
+  }
+
+  /* Filtering is only useful while the list is visible. */
+  .config-split-view[data-pane="detail"] + .skills-config-footer .skills-config-filter {
+    display: none;
+  }
+
+  .skills-config-footer .config-footer-status {
+    flex-basis: max-content;
+  }
+
+  .skills-config-footer .config-footer-status:empty {
+    display: none;
+  }
+
+  .skills-config-footer .config-footer-actions {
+    max-width: 100%;
+    margin-left: auto;
   }
 
   .config-detail {

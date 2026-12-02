@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -25,7 +25,13 @@ const settings = join(agent, 'settings.json'), models = join(agent, 'models.json
 const writeJson = (path, value) => writeFile(path, JSON.stringify(value, null, 2));
 const pinnedProject = { defaultProvider: 'alpha', defaultModel: 'deep', defaultThinkingLevel: 'medium', enabledModels: ['project-only/*', 'alpha/deep:low'] };
 await writeJson(join(projectPi, 'settings.json'), pinnedProject);
-await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'] });
+// Keep the configured skill outside the fixture's authorized roots.
+const externalDir = await mkdtemp(join(tmpdir(), 'pi-web-external-skill-'));
+const externalSkill = join(externalDir, 'SKILL.md');
+const outsideSkill = join(work, 'outside', 'SKILL.md');
+const externalSource = '---\nname: external-fixture\ndescription: Configured external skill\ndisable-model-invocation: true\n---\nExternal fixture\n';
+await writeFile(externalSkill, externalSource);
+await writeJson(settings, { enabledModels: ['alpha/*', 'beta/*'], skills: [externalSkill] });
 for (const [dir, name, description, marker] of [
   [agent, 'zulu-guide', 'Examples for skill:alpha-beta with orchard', 'GUIDE_MARKER'],
   [projectPi, 'alpha-beta', 'Manage the orchard', 'ALPHA_MARKER'],
@@ -101,7 +107,8 @@ await withAcceptanceCleanup(async () => {
   base = `http://127.0.0.1:${port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
   const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
-  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-H', '127.0.0.1', '-p', String(port)];
+  const nextMode = process.env.PI_WEB_TEST_NEXT_DEV === '1' ? ['dev', '--webpack'] : ['start'];
+  const args = [join(root, 'node_modules', 'next', 'dist', 'bin', 'next'), ...nextMode, '-H', '127.0.0.1', '-p', String(port)];
   server = spawn(process.execPath, args, {
     cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...env, USERPROFILE: home, HOME: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', NODE_OPTIONS: `--require "${hide}"` },
@@ -143,7 +150,46 @@ await withAcceptanceCleanup(async () => {
   };
   const closeSettings = (tab) => tab.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close', exact: true }).click();
 
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  const globalDialog = await openSettings(page);
+  await globalDialog.getByRole('button', { name: 'zulu-guide', exact: true }).click();
+  await expect(globalDialog.getByRole('button', { name: 'alpha-beta', exact: true })).toHaveCount(0);
+  await expect(globalDialog.getByRole('button', { name: 'Delete skill', exact: true })).toHaveCount(0);
+  const globalToggle = globalDialog.getByRole('switch', { name: 'Hide from slash suggestions' });
+  await expect(globalToggle).toHaveAttribute('aria-checked', 'false');
+  await expect(globalDialog.getByText('Hide from slash suggestions', { exact: true })).toBeVisible();
+  const globalSave = page.waitForRequest((req) => req.method() === 'PUT' && req.url() === `${base}/api/skills`);
+  await globalToggle.click();
+  assert.deepEqual((await globalSave).postDataJSON(), {
+    filePath: join(agent, 'skills', 'zulu-guide', 'SKILL.md'), showInSuggestions: false,
+  });
+  await expect(globalToggle).toHaveAttribute('aria-checked', 'true');
+  await closeSettings(page);
+  await openSettings(page);
+  await globalDialog.getByRole('button', { name: 'zulu-guide', exact: true }).click();
+  await expect(globalToggle).toHaveAttribute('aria-checked', 'true');
+  await globalToggle.click();
+  await expect(globalToggle).toHaveAttribute('aria-checked', 'false');
+  await closeSettings(page);
+  mark('global skill suggestions saved and reloaded without a session');
+
   await page.goto(`${base}/?cwd=${encodeURIComponent(project)}`, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  const draftDialog = await openSettings(page);
+  await expect(draftDialog.getByRole('button', { name: 'zulu-guide', exact: true })).toBeVisible();
+  await expect(draftDialog.getByRole('button', { name: 'alpha-beta', exact: true })).toHaveCount(0);
+  await draftDialog.getByRole('button', { name: 'zulu-guide', exact: true }).click();
+  for (const [checked, visible] of [['true', false], ['false', true]]) {
+    const saved = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url() === `${base}/api/skills`);
+    await globalToggle.click();
+    const response = await saved;
+    assert.equal(response.status(), 200);
+    const body = response.request().postDataJSON();
+    assert.equal(body.cwd, undefined);
+    assert.equal(body.showInSuggestions, visible);
+    await expect(globalToggle).toHaveAttribute('aria-checked', checked);
+  }
+  mark('global suggestion saves ignore the draft folder');
+  await closeSettings(page);
   const composer = page.locator('textarea.chat-input-textarea');
   await composer.fill('start fixture session');
   const created = page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === `${base}/api/agent/new`, { timeout: 60_000 });
@@ -167,16 +213,92 @@ await withAcceptanceCleanup(async () => {
   await composer.clear();
   let dialog = await openSettings(page);
   const row = (name) => dialog.getByRole('button', { name, exact: true });
+  /** Clicks a switch, requiring the model-visibility save it makes to succeed. */
+  const promptSave = async (locator) => {
+    const response = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url() === `${base}/api/skills`);
+    await locator.click();
+    const answered = await response;
+    assert.equal(answered.status(), 200, await answered.text());
+    return answered.request().postDataJSON();
+  };
+  const staleInstructions = (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('filePath') !== externalSkill) return route.fallback();
+    url.searchParams.set('cwd', join(work, 'missing-cwd'));
+    return route.continue({ url: url.href });
+  };
+  await page.route('**/api/skills/content?*', staleInstructions);
+  await row('external-fixture').click();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'Could not load skill instructions: Access denied' })).toBeVisible();
+  await page.unroute('**/api/skills/content?*', staleInstructions);
+  const externalHide = dialog.getByRole('switch', { name: 'Hide from slash suggestions' });
+  const modelVisibility = dialog.getByRole('switch', { name: 'Let AI discover', exact: true });
+  await expect(modelVisibility).toHaveAttribute('aria-checked', 'false');
+  await expect(externalHide).toHaveAttribute('aria-checked', 'false');
+  // Simulate a stale/unauthorized cwd on the actual selected session's save.
+  const staleCwd = async (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    const body = route.request().postDataJSON();
+    assert.equal(body.cwd, project);
+    assert.ok(body.sessionId);
+    return route.continue({ postData: JSON.stringify({ ...body, cwd: join(work, 'missing-cwd') }) });
+  };
+  await page.route('**/api/skills', staleCwd);
+  const suggestionSave = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url() === `${base}/api/skills`);
+  await externalHide.click();
+  assert.equal((await suggestionSave).status(), 200);
+  await page.unroute('**/api/skills', staleCwd);
+  await expect(externalHide).toHaveAttribute('aria-checked', 'true');
+  await expect(modelVisibility).toHaveAttribute('aria-checked', 'false');
+  assert.equal(await readFile(externalSkill, 'utf8'), externalSource);
+  mark('selected session saved an explicit-path global skill preference with a stale cwd; model flag unchanged');
+  const detailStatus = dialog.locator('.skill-detail-status-row');
+  // A registered explicit SKILL.md is an exactly allowed leaf, so its model flag now saves for real.
+  assert.deepEqual(await promptSave(modelVisibility), { filePath: externalSkill, disableModelInvocation: false });
+  await expect(modelVisibility).toHaveAttribute('aria-checked', 'true');
+  const savedModelFlag = await readFile(externalSkill, 'utf8');
+  assert.doesNotMatch(savedModelFlag, /disable-model-invocation/);
+  assert.match(savedModelFlag, /description: Configured external skill/);
+  await expect(detailStatus).toHaveCount(0);
+  mark('prompt visibility saved the registered explicit skill and left its other frontmatter alone');
+  // A path outside every authorized root is still refused, and the error stays on that skill.
+  const refusedPatch = async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const body = route.request().postDataJSON();
+    return route.continue({ postData: JSON.stringify({ ...body, filePath: outsideSkill }) });
+  };
+  await mkdir(join(work, 'outside'), { recursive: true });
+  await writeFile(outsideSkill, '---\nname: outside\n---\nOUTSIDE_MARKER\n');
+  await page.route('**/api/skills', refusedPatch);
+  const refusal = page.waitForResponse((res) => res.request().method() === 'PATCH' && res.url() === `${base}/api/skills`);
+  await modelVisibility.click();
+  const refused = await refusal;
+  assert.equal(refused.status(), 403);
+  assert.deepEqual(await refused.json(), { error: 'Access denied' });
+  await page.unroute('**/api/skills', refusedPatch);
+  await expect(detailStatus).toContainText('Could not save model visibility: Access denied');
+  await expect(modelVisibility).toHaveAttribute('aria-checked', 'true');
+  assert.match(await readFile(externalSkill, 'utf8'), /^description: Configured external skill$/m);
   await row('alpha-beta').click();
-  const toggle = () => dialog.getByRole('switch', { name: 'Show in slash command suggestions' });
-  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
-  await toggle().click();
+  await expect(dialog.getByRole('switch', { name: 'Let AI discover', exact: true })).toHaveAttribute('aria-checked', 'false');
+  await expect(detailStatus).toHaveCount(0);
+  mark('prompt visibility refusal stays on the skill that produced it');
+  // Restore the fixture's flag for the rest of the proof.
+  await row('external-fixture').click();
+  assert.deepEqual(await promptSave(modelVisibility), { filePath: externalSkill, disableModelInvocation: true });
+  await expect(modelVisibility).toHaveAttribute('aria-checked', 'false');
+  assert.match(await readFile(externalSkill, 'utf8'), /disable-model-invocation: true/);
+  mark('prompt visibility restored the registered explicit skill');
+  await row('alpha-beta').click();
+  const toggle = () => dialog.getByRole('switch', { name: 'Hide from slash suggestions' });
   await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await toggle().click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
   await page.route('**/api/skills', (route) => route.request().method() === 'PUT'
     ? route.fulfill({ status: 500, json: { error: 'fixture write failure' } }) : route.fallback());
   await toggle().click();
-  await expect(dialog.getByRole('alert').filter({ hasText: 'fixture write failure' })).toBeVisible();
-  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await expect(dialog.getByRole('alert').filter({ hasText: 'Could not save slash suggestion preference: fixture write failure' })).toBeVisible();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
   await page.unroute('**/api/skills');
   const filter = dialog.getByRole('searchbox', { name: 'Filter skills' });
   for (const query of ['alpha-beta', '/alpha-beta', 'skill:alpha-beta', '/skill:alpha-beta', 'ab']) {
@@ -213,9 +335,9 @@ await withAcceptanceCleanup(async () => {
   await expect.poll(groupedRows).toEqual(originalGroups);
   await filter.fill('Session extension fixture');
   await row('discovered').click();
-  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
-  await toggle().click();
   await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await toggle().click();
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
   await filter.clear();
   await expect(row('alpha-start')).toBeVisible();
   await expect(row('zulu-guide')).toBeVisible();
@@ -247,10 +369,10 @@ await withAcceptanceCleanup(async () => {
   await expectDiscoveredHidden();
   dialog = await openSettings(page);
   await row('discovered').click();
-  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
   mark('session-discovered skill stayed hidden in chat and Settings after reload');
   await row('alpha-beta').click();
-  await expect(toggle()).toHaveAttribute('aria-checked', 'false');
+  await expect(toggle()).toHaveAttribute('aria-checked', 'true');
   await page.screenshot({ path: join(work, 'skill-suggestions.png') });
   mark('PASS skill suggestions browser acceptance');
 }, async () => {
@@ -258,6 +380,7 @@ await withAcceptanceCleanup(async () => {
   finally {
     if (server) await stopOwnedTree(server, nextLog);
     await closeHttp(modelServer);
+    await rm(externalDir, { recursive: true, force: true });
     nextLog.end();
     events.end();
   }

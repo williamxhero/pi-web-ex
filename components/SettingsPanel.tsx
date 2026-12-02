@@ -739,6 +739,8 @@ export function SettingsPanel({
 }: Props) {
   const { t } = useI18n();
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  // A draft's cwd is not a session context for Skills settings.
+  const skillsCwd = sessionId ? cwd : null;
   const [mountedSections, setMountedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set([section]),
   );
@@ -931,7 +933,7 @@ export function SettingsPanel({
           {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} />)}
           {/* Visited sections stay mounted, so the ones whose answer depends on trust take the page's
               status and load again in place when trusting from Settings › MCP changes it. */}
-          {cwd && sectionHost("skills", <SkillsConfig embedded key={JSON.stringify([cwd, sessionId])} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} />)}
+          {sectionHost("skills", <SkillsConfig embedded key={JSON.stringify([skillsCwd, sessionId])} cwd={skillsCwd} sessionId={sessionId} trust={skillsCwd ? projectTrust : undefined} onClose={onClose} />)}
           {cwd && sectionHost("agents", <AgentsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
           {cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
           {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
