@@ -129,14 +129,27 @@ await withAcceptanceCleanup(async () => {
   }
   await api('/api/cwd/validate', { cwd: project });
 
+  // A session whose project folder is gone: the model list's read reports the
+  // refusal, so the composer has its banner before any prompt (#1422).
+  const missingCwdSessionId = 'e2e-missing-continue';
+  const missingCwd = join(agent, 'gone-project');
+  const fixtureSessions = join(agent, 'sessions', 'e2e');
+  await mkdir(fixtureSessions, { recursive: true });
+  await writeFile(join(fixtureSessions, `2026-08-23T00-00-00-000Z_${missingCwdSessionId}.jsonl`), [
+    { type: 'session', version: 3, id: missingCwdSessionId, timestamp: '2026-08-23T00:00:00.000Z', cwd: missingCwd },
+    { type: 'message', id: 'gone-user', parentId: null, timestamp: '2026-08-23T00:00:00.000Z', message: { role: 'user', content: 'A session of a folder that is gone' } },
+    { type: 'message', id: 'gone-answer', parentId: 'gone-user', timestamp: '2026-08-23T00:00:01.000Z', message: { role: 'assistant', content: 'Earlier answer' } },
+  ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+
   browser = await chromium.launch({
     headless: true,
     executablePath: process.env.PI_WEB_TEST_CHROMIUM || undefined,
     args: ['--disable-background-networking'],
   });
   /** A fresh browser profile: its own storage, language and viewport. */
-  const openPage = async ({ locale = 'en-US', viewport = { width: 1440, height: 1000 }, mobile = false } = {}) => {
+  const openPage = async ({ locale = 'en-US', viewport = { width: 1440, height: 1000 }, mobile = false, init } = {}) => {
     const context = await browser.newContext({ locale, viewport, serviceWorkers: 'block', ...(mobile ? { isMobile: true, hasTouch: true } : {}) });
+    if (init) await context.addInitScript(init);
     // The UI is real; never send requests to third-party origins in this proof.
     await context.route((url) => url.origin !== base, (route) => route.abort());
     const tab = await context.newPage();
@@ -231,7 +244,8 @@ await withAcceptanceCleanup(async () => {
       ? content
       : (content ?? []).map((block) => block.type === 'text' ? block.text : `<${block.type}>`).join('');
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      // The missing-folder fixture is another session's file.
+      if (!entry.isFile() || !entry.name.endsWith(`_${session.id}.jsonl`)) continue;
       const file = join(entry.parentPath ?? entry.path, entry.name);
       for (const line of (await readFile(file, 'utf8')).split('\n')) {
         if (!line.trim()) continue;
@@ -348,6 +362,48 @@ await withAcceptanceCleanup(async () => {
   await expect(continueButton).toBeVisible();
   mark('a failed continue returned "continue" to the composer without a second send');
 
+  // Enter in the blank textarea is the ordinary send's own no-op: it must not
+  // become a second way to continue.
+  const beforeBlankEnter = promptRequests.length;
+  const beforeBlankRows = (await userTexts(page)).length;
+  await composer(page).focus();
+  await composer(page).press('Enter');
+  await delay(300);
+  assert.equal(promptRequests.length, beforeBlankEnter, 'blank Enter must not send a prompt');
+  assert.equal((await userTexts(page)).length, beforeBlankRows);
+  assert.equal(await composer(page).inputValue(), '');
+  await expect(continueButton).toBeVisible();
+  mark('textarea blank Enter sent nothing; Continue stayed');
+
+  // IME: Enter that confirms a composition is never a send. Compose a character
+  // with controlled browser events, press Enter while it is still composing,
+  // then let compositionend deliver the character as an ordinary draft.
+  const beforeIme = promptRequests.length;
+  const beforeImeRows = (await userTexts(page)).length;
+  await composer(page).focus();
+  await composer(page).evaluate((textarea) => {
+    textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'に' }));
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setValue.call(textarea, 'に');
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'に', inputType: 'insertCompositionText', isComposing: true }));
+    textarea.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+      bubbles: true, cancelable: true, isComposing: true,
+    }));
+  });
+  await delay(300);
+  assert.equal(promptRequests.length, beforeIme, 'Enter during IME composition must not send');
+  assert.equal((await userTexts(page)).length, beforeImeRows);
+  assert.equal(await composer(page).inputValue(), 'に');
+  await expect(continueButton).toHaveCount(0);
+  await expect(sendSlot(page, 'Send')).toBeEnabled();
+  await composer(page).evaluate((textarea) => {
+    textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'に' }));
+  });
+  await composer(page).fill('');
+  await expect(continueButton).toBeVisible();
+  mark('IME composition Enter sent nothing; the committed character stayed a draft');
+
   // An image alone is content too: Send, and no Continue.
   await page.locator('fieldset.chat-input-shell input[type="file"]').setInputFiles({
     name: 'pixel.png', mimeType: 'image/png',
@@ -359,6 +415,91 @@ await withAcceptanceCleanup(async () => {
   await composer(page).fill('');
   await page.screenshot({ path: join(work, 'continue-desktop.png') });
   await page.context().close();
+
+  // ── Shortcut regression: Ctrl/Cmd+Enter mode ───────────────────────────────
+  // A plain Enter in the blank textarea is a line break there, not a send; the
+  // configured shortcut still sends a typed draft as the ordinary Send would.
+  const shortcutPage = await openPage({ init: () => localStorage.setItem('pi-enter-send-mode', 'ctrlEnter') });
+  await openSession(shortcutPage, `?session=${encodeURIComponent(session.id)}`);
+  const shortcutContinue = sendSlot(shortcutPage, 'Continue');
+  await expect(shortcutContinue).toBeVisible();
+  const beforeShortcut = promptRequests.length;
+  await composer(shortcutPage).focus();
+  await composer(shortcutPage).press('Enter');
+  await delay(300);
+  assert.equal(promptRequests.length, beforeShortcut, 'a plain Enter is not the send shortcut');
+  await expect(shortcutContinue).toBeVisible();
+  await composer(shortcutPage).fill('shortcut words');
+  await expect(sendSlot(shortcutPage, 'Send')).toBeEnabled();
+  await composer(shortcutPage).press('Control+Enter');
+  await expect.poll(() => promptRequests.length).toBe(beforeShortcut + 1);
+  assert.equal(promptRequests.at(-1).message, 'shortcut words');
+  await expect.poll(() => prompts.at(-1)?.content).toBe('shortcut words');
+  await expect.poll(async () => (await userTexts(shortcutPage)).at(-1)).toBe('shortcut words');
+  await expect(shortcutContinue).toBeVisible();
+  await shortcutPage.screenshot({ path: join(work, 'continue-shortcut.png') });
+  await shortcutPage.context().close();
+  mark('Ctrl+Enter mode: blank Enter sent nothing, the shortcut sent the typed draft');
+
+  // ── Unavailable: a session whose project folder is gone ─────────────────────
+  // The banner reports the server's refusal. Continue must not offer a send
+  // that would be rejected, and a whitespace draft changes nothing.
+  const missingPage = await openPage();
+  await openSession(missingPage, `?session=${encodeURIComponent(missingCwdSessionId)}`);
+  await missingPage.locator('.markdown-user-message').filter({ hasText: 'A session of a folder that is gone' }).waitFor();
+  const missingBanner = missingPage.getByRole('alert').filter({ hasText: 'Project folder not found' });
+  await missingBanner.waitFor();
+  assert.ok((await missingBanner.textContent()).includes(`${missingCwd} no longer exists`));
+  await expect(sendSlot(missingPage, 'Continue')).toHaveCount(0, { timeout: 5000 });
+  await expect(sendSlot(missingPage, 'Send')).toBeDisabled();
+  await composer(missingPage).fill('   ');
+  await expect(sendSlot(missingPage, 'Continue')).toHaveCount(0, { timeout: 5000 });
+  await expect(sendSlot(missingPage, 'Send')).toBeDisabled();
+  await composer(missingPage).fill('');
+  const beforeMissing = promptRequests.length;
+  await composer(missingPage).focus();
+  await composer(missingPage).press('Enter');
+  await delay(300);
+  assert.equal(promptRequests.length, beforeMissing, 'an unavailable composer must not send');
+  await expect(sendSlot(missingPage, 'Continue')).toHaveCount(0, { timeout: 5000 });
+  await expect(sendSlot(missingPage, 'Send')).toBeDisabled();
+  await missingPage.screenshot({ path: join(work, 'continue-missing-cwd.png') });
+  await missingPage.context().close();
+  mark('missing project folder: banner shown, no Continue, disabled Send, blank Enter sent nothing');
+
+  // ── A pending image ─────────────────────────────────────────────────────────
+  // Ordinary Send is disabled until the FileReader returns. Continue must not
+  // slip a prompt out meanwhile, dropping the image the user just picked.
+  const pendingPage = await openPage();
+  await openSession(pendingPage, `?session=${encodeURIComponent(session.id)}`);
+  await expect(sendSlot(pendingPage, 'Continue')).toBeVisible();
+  await pendingPage.evaluate(() => {
+    const original = FileReader.prototype.readAsDataURL;
+    window.__releasePendingImageRead = null;
+    FileReader.prototype.readAsDataURL = function (blob) {
+      window.__releasePendingImageRead = () => original.call(this, blob);
+    };
+  });
+  await pendingPage.locator('fieldset.chat-input-shell input[type="file"]').setInputFiles({
+    name: 'pending.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'),
+  });
+  await expect.poll(() => pendingPage.evaluate(() => typeof window.__releasePendingImageRead === 'function')).toBe(true);
+  const beforePending = promptRequests.length;
+  await expect(sendSlot(pendingPage, 'Continue')).toHaveCount(0, { timeout: 5000 });
+  await expect(sendSlot(pendingPage, 'Send')).toBeDisabled();
+  assert.equal(promptRequests.length, beforePending, 'a pending image must not send a prompt');
+  mark('an image still being read: no Continue while Send is disabled');
+  await pendingPage.evaluate(() => {
+    const release = window.__releasePendingImageRead;
+    window.__releasePendingImageRead = null;
+    release();
+  });
+  await expect(sendSlot(pendingPage, 'Send')).toBeEnabled();
+  await expect(sendSlot(pendingPage, 'Continue')).toHaveCount(0, { timeout: 5000 });
+  await pendingPage.screenshot({ path: join(work, 'continue-pending-image.png') });
+  await pendingPage.context().close();
+  mark('the image attached: disabled Send became enabled, still no Continue');
 
   // ── Locales: the same value in text, title and aria, and "continue" in body ─
   for (const [locale, label] of [['zh-CN', '继续'], ['zh-TW', '繼續']]) {

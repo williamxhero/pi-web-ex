@@ -953,6 +953,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
     draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
   ));
+  // Images the FileReader has not returned yet. Their Send is disabled, so the
+  // render needs to know: Continue must not stand in for it meanwhile (#21).
+  const [pendingImageCount, setPendingImageCount] = useState(0);
   // Quoted sessions show as chips beside the images; their `[title](#session:id)`
   // tokens are written into the message only when it is sent (#1716).
   const [attachedReferences, setAttachedReferences] = useState<SessionReferenceTarget[]>(() => (
@@ -1295,6 +1298,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       .slice(0, remaining);
     if (!imageFiles.length) return;
     pendingImageCountRef.current += imageFiles.length;
+    setPendingImageCount(pendingImageCountRef.current);
     try {
       const newImages = await Promise.all(
         imageFiles.map(async (file) => ({
@@ -1311,6 +1315,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       });
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
+      setPendingImageCount(pendingImageCountRef.current);
     }
   }, [compact]);
 
@@ -1564,7 +1569,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const canQueueStreamingMessage = hasDraftContent;
   // An existing session with an empty draft continues in the send slot (#21).
   // One rule on every platform, so a phone reads the word rather than an icon.
-  const offersContinue = Boolean(existingSession) && !compact && !isStreaming && !hasDraftContent;
+  // A missing folder refuses every prompt (#1422), and an image still being
+  // read keeps the ordinary Send disabled: keep that disabled Send rather than
+  // offer a Continue the server would reject or one that drops the image.
+  const offersContinue = Boolean(existingSession) && !compact && !isStreaming && !hasDraftContent
+    && !missingCwd && pendingImageCount === 0;
   const stackedComposer = stacksComposerLayout(compact, isMobile, isStreaming);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.

@@ -53,8 +53,13 @@ en/zh-CN/zh-TW; text, image or quoted-session drafts keep the ordinary Send, a
 quoted session alone sending one ordinary reference-only prompt (the provider
 may expand the token) with a new transcript row and no `continue`; a click and
 the focused button's native Enter/Space each send exactly one ordinary
-`continue`; Steer / Follow-up stay in the slot during a run; and a failed send
-returns the text to the composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
+`continue`; Enter in the blank textarea sends nothing; Enter during a
+controlled IME composition sends nothing; in Ctrl+Enter mode a plain Enter
+stays a line break and the shortcut sends a typed draft; a session whose
+folder is gone shows its banner with no Continue and a disabled Send; an image
+still being read keeps the disabled Send without Continue; Steer / Follow-up
+stay in the slot during a run; and a failed send returns the text to the
+composer as before. Set `PI_WEB_TEST_CHROMIUM` to a Chrome executable
 to run it without `npx playwright install chromium`. Pass a new directory path as
 an optional argument to choose where to retain the evidence.
 

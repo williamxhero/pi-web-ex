@@ -1297,6 +1297,14 @@ test("an existing session's empty draft shows the localized Continue in the send
   assert.doesNotMatch(quoted, /disabled=""/);
   assert.doesNotMatch(quoted, /cursor:not-allowed/);
 
+  // A session whose folder is gone cannot send: the banner's refusal keeps the
+  // disabled Send, never a Continue that would be rejected by the server (#13).
+  const missingCwd = render({ existingSession: true, missingCwd: "/gone" });
+  assert.match(missingCwd, /title="Send"/);
+  assert.doesNotMatch(missingCwd, />Continue<\/button>/);
+  assert.match(missingCwd, /disabled=""/);
+  assert.match(missingCwd, /cursor:not-allowed/);
+
   // A fresh composer keeps its disabled Send: Continue never opens a session.
   const fresh = render({});
   assert.match(fresh, /title="Send"/);
