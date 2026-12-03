@@ -283,6 +283,12 @@ New sessions and the files tab ("the files tab" here is the files section below 
 - A status with nothing visible (empty after stripping ANSI) gets no cell. Touch screens get 44px cells (widget triggers included) only when the bar has a command button.
 - Statuses exist only while the session's wrapper is alive, so a fresh chat or a session nobody has prompted yet shows no cells (and no buttons) until its first message.
 
+### Main-chat Tasks (#15)
+
+Only the exact `tasks` widget moves out of the main chat's footer. A snapshot or live `setWidget` with at least one nonblank line after stripping ANSI exposes its far-right toolbar button, outside mobile More. The connection's existing state read also covers a widget published during cold `session_start` before SSE attached; a newer live event takes precedence. The shell associates the reported widget with the current main selection; an embedded side chat still renders its own widgets in its footer.
+
+Tasks defaults open. Explicit open/close is a browser-origin preference, independent of which session has tasks. Its desktop dock or safe-area mobile drawer replaces the visible right workspace without changing the tabs, selection, open state or terminal session. Opening a file, terminal or agent tab explicitly yields for the current selection only; switching sessions or reopening Tasks uses the saved preference again. The focused proof is `node e2e/tasks-sidebar.mjs [new-evidence-directory]` in an idle checkout (set `PI_WEB_TEST_CHROMIUM` to an installed Chromium executable if needed). It drives a real isolated Pi Web using fixture widget payloads and restarts it on the same origin for both choices.
+
 ## Message list props stay stable (`components/ChatWindow.tsx`)
 - ChatWindow re-renders on every chat update (streamed chunks aside, see below): tool results, notices, statuses, and each render an extension's custom panel sends (one or two per key typed into it). `MessageView` and `MarkdownBody` are `memo`'d, so each prop the list hands them keeps its identity while the transcript is unchanged: `toolResultsMap` is memoized, and a grouped turn's answer and process copies and its written-files list come from `getFinalAnswerViews()` / `keepWrittenFiles()` (`lib/turn-views.ts`), cached per stored message. Copies built inline re-ran every visible answer's markdown per keystroke (#1005).
 

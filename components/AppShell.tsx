@@ -6,6 +6,8 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { OpenSessionContext } from "./open-session-context";
 import { SessionSidebar, type SelectSessionOptions, type SessionSidebarControl } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
+import { AnsiText } from "./AnsiText";
+import { formatExtensionWidgetContent } from "./ExtensionWidgets";
 import { NewSessionContextBar, type NewSessionContextControl } from "./NewSessionContextBar";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { FileViewer } from "./FileViewer";
@@ -32,6 +34,7 @@ import { useIsMobile, useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useAudio } from "@/hooks/useAudio";
+import { createStoredChoice } from "@/hooks/useStoredChoice";
 import { copyText } from "@/lib/clipboard";
 import { getFileName } from "@/lib/file-paths";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
@@ -72,7 +75,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
 } from "@/lib/panel-layout";
-import type { BlockingExtensionUiRequest, SessionInfo, SessionTreeNode } from "@/lib/types";
+import type { BlockingExtensionUiRequest, ExtensionWidgetItem, SessionInfo, SessionTreeNode } from "@/lib/types";
 import type { McpErrorResponse, ProjectTrustStatus } from "@/lib/api-types";
 import type { ChatInputHandle } from "./ChatInput";
 import type { AgentEndInfo, NewSessionChoices } from "@/hooks/useAgentSession";
@@ -108,6 +111,7 @@ const AGENT_PANEL_WIDTH = 420;
 // pi's built-in tools that never change a file; any other tool may (#1144).
 const READ_ONLY_TOOL_NAMES = new Set(PRESET_READ_ONLY);
 const TOOL_END_REFRESH_MS = 1000;
+const tasksChoice = createStoredChoice("pi-web:tasks-panel", (raw) => raw === "closed" ? "closed" : "open", "open");
 
 /** Panel tab id of the last sub-agent tab, or null when there is none. */
 function lastAgentTabId(tabs: readonly { sessionId: string }[]): string | null {
@@ -259,6 +263,24 @@ export function AppShell() {
   const [initialCwdError, setInitialCwdError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
+  const selectedTasksId = selectedSession?.id;
+  const [tasksSnapshot, setTasksSnapshot] = useState<{ sessionKey: number; sessionId: string | undefined; widget: ExtensionWidgetItem }>();
+  const handleTasksChange = useCallback((widget: ExtensionWidgetItem | undefined) => {
+    setTasksSnapshot(widget && { sessionKey, sessionId: selectedTasksId, widget });
+  }, [sessionKey, selectedTasksId]);
+  const tasks = tasksSnapshot?.sessionKey === sessionKey && tasksSnapshot.sessionId === selectedTasksId
+    ? tasksSnapshot.widget : undefined;
+  const tasksPreference = tasksChoice.use();
+  // Opening another right-hand view yields for this selection, not for the browser.
+  const tasksSelection = `${sessionKey}:${selectedTasksId ?? ""}`;
+  const [yieldedTasksSelection, setYieldedTasksSelection] = useState<string | null>(null);
+  const yieldTasks = useCallback(() => setYieldedTasksSelection(tasksSelection), [tasksSelection]);
+  const tasksOpen = Boolean(tasks && tasksPreference === "open" && yieldedTasksSelection !== tasksSelection);
+  const tasksButtonRef = useRef<HTMLButtonElement>(null);
+  const closeTasks = useCallback(() => {
+    tasksChoice.set("closed");
+    tasksButtonRef.current?.focus();
+  }, []);
   const sessionScrollPositionsRef = useRef(new Map<string, ChatScrollPosition>());
   const handleSessionScrollPositionChange = useCallback((sessionId: string, position: ChatScrollPosition) => {
     sessionScrollPositionsRef.current.set(sessionId, position);
@@ -282,7 +304,8 @@ export function AppShell() {
   const desktopSidebarOpenRef = useRef(!initialNavigation.sidebarCollapsed);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
-  const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
+  const rightPanelVisible = rightPanelOpen && !tasksOpen;
+  const rightPanelFullWidth = rightPanelVisible && rightPanelExpanded && !isMobile;
   useEffect(() => {
     if (!rightPanelOpen || isMobile) setRightPanelExpanded(false);
   }, [rightPanelOpen, isMobile]);
@@ -302,10 +325,10 @@ export function AppShell() {
       ? SIDEBAR_MAX_WIDTH
       : getSidebarMaxWidth({
         viewportWidth: window.innerWidth,
-        rightPanelOpen,
+        rightPanelOpen: rightPanelVisible,
         rightPanelWidth: rightPanelWidthRef.current,
       }),
-    [rightPanelOpen],
+    [rightPanelVisible],
   );
   const getResponsiveRightPanelMaxWidth = useCallback(
     () => typeof window === "undefined"
@@ -352,10 +375,10 @@ export function AppShell() {
     setMobileSidebarReady(true);
   }, []);
   useEffect(() => {
-    if (!rightPanelOpen) return;
+    if (!rightPanelVisible) return;
     reclampSidebarWidth();
     reclampRightPanelWidth();
-  }, [reclampRightPanelWidth, reclampSidebarWidth, rightPanelOpen]);
+  }, [reclampRightPanelWidth, reclampSidebarWidth, rightPanelVisible]);
   const chatInputRef = useRef<ChatInputHandle | null>(null);
   // `/side <prompt>`: the text that seeds the side chat's composer, until its panel consumes it.
   const [sideChatPrompts, setSideChatPrompts] = useState<Record<string, string>>({});
@@ -573,8 +596,24 @@ export function AppShell() {
       setActiveTopPanel(null);
       setMobileToolbarMoreOpen(false);
     }
-    setRightPanelOpen((open) => !open);
-  }, [isMobile]);
+    if (tasksOpen) {
+      yieldTasks();
+      setRightPanelOpen(true);
+    } else {
+      setRightPanelOpen((open) => !open);
+    }
+  }, [isMobile, tasksOpen, yieldTasks]);
+
+  useEffect(() => {
+    if (!isMobile || !tasksOpen || mobileToolbarMoreOpen || activeTopPanel) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      closeTasks();
+    };
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [activeTopPanel, closeTasks, isMobile, mobileToolbarMoreOpen, tasksOpen]);
 
   const handleRightPanelExpandToggle = useCallback(() => {
     setActiveTopPanel(null);
@@ -1401,10 +1440,11 @@ export function AppShell() {
       tabId,
     }));
     setActiveFileTabId(tabId);
+    yieldTasks();
     setRightPanelOpen(true);
-    // On mobile the file panel is full-screen; close the drawer so it shows.
+    // On mobile the file panel is full-screen; close the sidebar so it shows.
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+  }, [isMobile, yieldTasks]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
@@ -1415,9 +1455,10 @@ export function AppShell() {
     const tab = existing ?? newTerminalTab(cwd);
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
     setActiveFileTabId(tab.id);
+    yieldTasks();
     setRightPanelOpen(true);
     if (isMobile) setSidebarOpen(false);
-  }, [terminalTabs, isMobile]);
+  }, [terminalTabs, isMobile, yieldTasks]);
 
   // Subagent work opens in a right-panel tab instead of hijacking the main chat.
   const handleOpenSubagentTab = useCallback((sessionId: string, label: string, side?: boolean) => {
@@ -1425,17 +1466,18 @@ export function AppShell() {
       ? prev
       : [...prev, { sessionId, label, ...(side ? { side: true } : {}) }]);
     setActiveFileTabId(`agent:${sessionId}`);
+    yieldTasks();
     setRightPanelOpen(true);
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+  }, [isMobile, yieldTasks]);
 
   // The agent switcher's side-panel button: opens a subagent's tab, or closes
   // it when the open panel already has it (the panel closes with its last tab).
   // The switcher stays open beside the panel, except on phones, where the
   // panel covers the chat.
   const openSubagentTabIds = useMemo(
-    () => new Set(rightPanelOpen ? agentTabs.map((tab) => tab.sessionId) : []),
-    [agentTabs, rightPanelOpen],
+    () => new Set(rightPanelVisible ? agentTabs.map((tab) => tab.sessionId) : []),
+    [agentTabs, rightPanelVisible],
   );
   const handleToggleSubagentTab = (sessionId: string, label: string, side?: boolean) => {
     if (openSubagentTabIds.has(sessionId)) {
@@ -2422,10 +2464,10 @@ export function AppShell() {
         disabled={covered}
         tabIndex={covered ? -1 : undefined}
         aria-controls="file-panel"
-        aria-expanded={rightPanelOpen}
+        aria-expanded={rightPanelVisible}
         aria-hidden={covered ? true : undefined}
-        title={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
-        aria-label={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
+        title={rightPanelVisible ? translate("files.hidePanel") : translate("files.showPanel")}
+        aria-label={rightPanelVisible ? translate("files.hidePanel") : translate("files.showPanel")}
         data-mobile-toolbar-file={mobile ? "true" : undefined}
         style={{
           // With a chat the Debug button is right-aligned instead (renderDebugButton).
@@ -2434,13 +2476,13 @@ export function AppShell() {
           width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
           visibility: covered ? "hidden" : "visible",
           pointerEvents: covered ? "none" : "auto",
-          background: rightPanelOpen ? "var(--bg-selected)" : "none",
+          background: rightPanelVisible ? "var(--bg-selected)" : "none",
           border: "none", borderLeft: "1px solid var(--border)",
-          color: rightPanelOpen ? "var(--text)" : "var(--text-muted)",
+          color: rightPanelVisible ? "var(--text)" : "var(--text-muted)",
           cursor: "pointer", flexShrink: 0, transition: "color 0.12s, background 0.12s",
         }}
         onMouseEnter={(event) => { if (!covered) event.currentTarget.style.color = "var(--text)"; }}
-        onMouseLeave={(event) => { event.currentTarget.style.color = rightPanelOpen ? "var(--text)" : "var(--text-muted)"; }}
+        onMouseLeave={(event) => { event.currentTarget.style.color = rightPanelVisible ? "var(--text)" : "var(--text-muted)"; }}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
@@ -2721,6 +2763,25 @@ export function AppShell() {
               hasSession={showChat}
               hideInlineButton
             />
+          )}
+          {tasks && (
+            <button
+              ref={tasksButtonRef}
+              type="button"
+              className="tasks-toolbar-button"
+              aria-controls={tasksOpen ? "tasks-panel" : undefined}
+              aria-expanded={tasksOpen}
+              onClick={() => {
+                if (tasksOpen) closeTasks();
+                else {
+                  setYieldedTasksSelection(null);
+                  tasksChoice.set("open");
+                  setMobileToolbarMoreOpen(false);
+                }
+              }}
+            >
+              {translate("chat.tasks")}
+            </button>
           )}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
@@ -3018,6 +3079,7 @@ export function AppShell() {
               onSystemToolsChange={handleSystemToolsChange}
               onSystemInfoLoaderChange={handleSystemInfoLoaderChange}
               onLoopToDoneChange={handleLoopToDoneChange}
+              onTasksChange={handleTasksChange}
               onDebugSnapshotReaderChange={handleDebugSnapshotReaderChange}
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
@@ -3078,12 +3140,27 @@ export function AppShell() {
         </div>
       </div>
 
+      {tasksOpen && tasks && (
+        <section
+          id="tasks-panel"
+          className="tasks-panel"
+          aria-label={translate("chat.tasks")}
+          style={{ "--tasks-sidebar-space": sidebarOpen ? `${sidebarResizer.width + 6}px` : "0px" } as React.CSSProperties}
+        >
+          {isMobile && (
+            <button type="button" className="tasks-drawer-close" onClick={closeTasks}>
+              {translate("chat.close")}
+            </button>
+          )}
+          <pre className="tasks-content" tabIndex={0}><AnsiText text={formatExtensionWidgetContent(tasks.lines)} /></pre>
+        </section>
+      )}
       <div
         aria-hidden="true"
-        className={`right-panel-overlay-backdrop${rightPanelOpen ? " is-open" : ""}`}
+        className={`right-panel-overlay-backdrop${rightPanelVisible ? " is-open" : ""}`}
         onClick={() => setRightPanelOpen(false)}
       />
-      {rightPanelOpen && (
+      {rightPanelVisible && (
         <div
           {...rightPanelResizer.separatorProps}
           inert={rightPanelFullWidth}
@@ -3101,7 +3178,7 @@ export function AppShell() {
         className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
-          display: "flex",
+          display: tasksOpen ? "none" : "flex",
           flexDirection: "column",
           borderLeft: "1px solid var(--border)",
           background: "var(--bg)",
@@ -3176,14 +3253,14 @@ export function AppShell() {
               initialPage={activeFileTab.page}
               initialLines={activeFileTab.lines}
               initialState={activeFileTab.viewerState}
-              watchEnabled={rightPanelOpen}
+              watchEnabled={rightPanelVisible}
               onStateChange={(viewerState) => handleFileViewerStateChange(
                 fileWorkspaceGeneration,
                 activeFileTab.id,
                 activeFileTab.viewerRevision ?? 0,
                 viewerState,
               )}
-              onMentionLines={rightPanelOpen ? handleFileLineMention : undefined}
+              onMentionLines={rightPanelVisible ? handleFileLineMention : undefined}
               onAtMention={handleAtMention}
               onOpenFile={(filePath, target) => handleOpenFile(
                 filePath,
@@ -3200,7 +3277,7 @@ export function AppShell() {
             <div key={tab.id} hidden={tab.id !== activeFileTabId} style={{ width: "100%", height: "100%" }}>
               <TerminalPanel
                 tab={tab}
-                active={rightPanelOpen && tab.id === activeFileTabId}
+                active={rightPanelVisible && tab.id === activeFileTabId}
                 onRestart={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: "restart" } : item))}
                 onClosed={() => handleTerminalClosed(tab)}
                 onCloseError={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: undefined } : item))}

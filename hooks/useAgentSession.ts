@@ -857,20 +857,25 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (typeof state?.totalActiveMs === "number") setLiveTotalActiveMs({ sessionId: sid, value: state.totalActiveMs });
   }, []);
 
-  const refreshContextUsage = useCallback(async (sid: string, includeExtensionStatuses = false) => {
+  const refreshContextUsage = useCallback(async (sid: string, includeExtensionUi = false) => {
     const runId = promptRunIdRef.current;
     const requestId = ++contextUsageRequestIdRef.current;
     const statusVersion = extensionStatusEventVersion.current;
+    const widgetVersion = extensionWidgetEventVersion.current;
     try {
       const res = await fetch(agentStatusUrl(sid));
       if (!res.ok) return;
       const data = await res.json() as { state?: AgentStateResponse };
       applyLiveUsage(data.state, sid, runId, requestId);
-      // On a cold open session_start may have published statuses before the SSE subscribed.
-      // Never let the connection snapshot overwrite a status event received meanwhile.
-      if (includeExtensionStatuses && sessionHookMountedRef.current && sessionIdRef.current === sid
-        && statusVersion === extensionStatusEventVersion.current && data.state?.extensionStatuses !== undefined) {
-        setExtensionStatuses(data.state.extensionStatuses);
+      // A cold session_start may publish before SSE subscribes and after the
+      // mount's state read. Use this existing snapshot, unless a live event won.
+      if (includeExtensionUi && sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid) {
+        if (statusVersion === extensionStatusEventVersion.current && data.state?.extensionStatuses !== undefined) {
+          setExtensionStatuses(data.state.extensionStatuses);
+        }
+        if (widgetVersion === extensionWidgetEventVersion.current && data.state?.extensionWidgets !== undefined) {
+          setExtensionWidgets(data.state.extensionWidgets);
+        }
       }
     } catch {
       // A later message or the running-state poll retries the usage read.
