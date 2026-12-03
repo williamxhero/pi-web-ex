@@ -2786,6 +2786,10 @@ span.token.table {
   overflow-y: hidden;
   scrollbar-width: none;
 }
+.wide-mobile-toolbar-actions {
+  /* Leave room for a fractional scroll edge before the fixed Tasks button. */
+  padding-inline-end: 2px;
+}
 .desktop-toolbar-actions > * {
   flex-shrink: 0;
 }
