@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -47,7 +47,12 @@ for (const id of Object.keys(names)) {
   await writeFile(sessionFile(id), [
     { type: 'session', version: 3, id, cwd: project, timestamp, ...(relation && { parentSession: sessionFile(A) }) },
     ...(relation ? [{ type: 'custom', ...relation, id: '00000000', parentId: null, timestamp }] : []),
-    { type: 'message', id: '00000001', parentId: relation ? '00000000' : null, timestamp, message: { role: 'user', content: transcript(id) } },
+    ...(id === SIDE ? [{ type: 'custom_message', customType: 'pi-web:side-boundary', content: 'Fixture side boundary', display: false, id: '00000004', parentId: '00000000', timestamp }] : []),
+    { type: 'message', id: '00000001', parentId: id === SIDE ? '00000004' : relation ? '00000000' : null, timestamp: id === SIDE ? '2026-08-23T00:00:01.000Z' : timestamp, message: { role: 'user', content: transcript(id) } },
+    ...(id === A ? Array.from({ length: 24 }, (_, i) => ({
+      type: 'message', id: (i + 2).toString(16).padStart(8, '0'), parentId: (i + 1).toString(16).padStart(8, '0'),
+      timestamp, message: { role: 'user', content: `Fixture history row ${i + 1}` },
+    })) : []),
     ...(id === EMPTY ? [
       { type: 'message', id: '00000002', parentId: '00000001', timestamp, message: {
         role: 'assistant', content: [{ type: 'toolCall', id: 'fixture-task-create', name: 'TaskCreate', arguments: { title: 'Not a widget' } }],
@@ -68,16 +73,19 @@ await writeFile(join(extensions, 'tasks-fixture.js'), `export default function (
     ctx.ui.setStatus('fixture', 'Independent fixture status');
   });
   pi.registerCommand('tasks-fixture', { handler: async (mode, ctx) => {
-    if (mode === 'remove') publish(ctx, undefined);
+    if (mode === 'remove' || mode === 'remove-silent') publish(ctx, undefined);
     if (mode === 'blank') publish(ctx, ['\\x1b[31m \\t\\x1b[0m', '\\x1b_pi:c\\x07']);
-    if (mode === 'live') publish(ctx, ['Task live update']);
+    if (mode === 'live' || mode === 'live-silent') publish(ctx, ['Task live update']);
+    if (mode === 'snapshot') publish(ctx, ['Task A: snapshot']);
+    if (mode === 'unrelated') ctx.ui.setWidget('todo', ['Independent live widget']);
+    if (mode === 'dialog') await ctx.ui.confirm('Tasks fixture dialog', 'Close this dialog first');
     if (mode === 'long') publish(ctx, [
       '\\x1b[31mColored task\\x1b[0m',
       '\\x1b]8;;${safeLink}\\x07Task reference\\x1b]8;;\\x07',
       '\\x1b]8;;javascript:void(0)\\x07Unsafe URL\\x1b]8;;\\x07',
       ...Array.from({ length: 150 }, (_, i) => 'Task row ' + (i + 1)),
     ]);
-    ctx.ui.setStatus('fixture', 'Fixture update: ' + mode);
+    if (!mode.endsWith('-silent')) ctx.ui.setStatus('fixture', 'Fixture update: ' + mode);
   } });
 }`);
 
@@ -91,7 +99,8 @@ assert.ok(![30141, 30147].includes(port));
 const origin = `http://127.0.0.1:${port}`;
 const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|temp|tmp|os|systemdrive)$/i.test(name)));
 const windows = process.platform === 'win32';
-const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
+const preloads = ['spec-10-windows-hide.cjs', ...(windows ? ['tasks-sidebar-pty.cjs'] : [])]
+  .map((file) => `--require "${join(root, 'e2e', file).replaceAll('\\', '/')}"`).join(' ');
 const next = join(root, 'node_modules/next/dist/bin/next');
 const launcher = windows
   ? join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
@@ -100,13 +109,32 @@ const args = windows
   ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'e2e/tasks-sidebar-windows-job.ps1'), process.execPath, next, String(port), evidence]
   : [next, 'dev', '-H', '127.0.0.1', '-p', String(port)];
 let server, serverClosed, browser, page;
+let serverStarts = 0;
 
 async function startServer() {
+  // A forced process-tree stop can leave Turbopack's dev cache inconsistent.
+  // Keep the prior cache rather than reusing it across fixture restarts.
+  const cache = join(root, '.next', 'dev');
+  if (existsSync(cache)) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        // Leave any cache that predated the proof parked and untouched. Only
+        // clear generated caches from this proof's own stopped processes.
+        if (serverStarts === 0) await rename(cache, join(root, '.next', `tasks-proof-cache-${process.pid}`));
+        else await rm(cache, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+        break;
+      } catch (error) {
+        if (!['EPERM', 'EBUSY'].includes(error.code) || attempt >= 20) throw error;
+        await delay(250);
+      }
+    }
+  }
+  serverStarts += 1;
   const child = spawn(launcher, args, {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     // A detached process group on Unix gives cleanup a precise target.
     detached: !windows,
-    env: { ...hostEnv, HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', PI_WEB_SKIP_VERSION_CHECK: '1', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', NODE_OPTIONS: `--require "${hide}"` },
+    env: { ...hostEnv, HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', PI_WEB_SKIP_VERSION_CHECK: '1', NEXT_TELEMETRY_DISABLED: '1', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', NODE_OPTIONS: preloads },
   });
   server = child;
   serverClosed = new Promise((done) => child.once('close', (code, signal) => done({ code, signal })));
@@ -160,9 +188,69 @@ await withAcceptanceCleanup(async () => {
   page = await context.newPage();
   console.log(`browser=${browser.version()}`);
   page.setDefaultTimeout(15_000);
-  await page.goto(`${origin}/?session=${A}`);
+  page.setDefaultNavigationTimeout(60_000);
+  // Delay the existing connection snapshot until an actual widget SSE event.
+  const mountState = `${origin}/api/sessions/${A}/state`;
+  const connectedState = `${origin}/api/agent/${A}?systemPrompt=0`;
+  const chatInput = page.locator('textarea.chat-input-textarea');
+  const changeWidget = async (mode) => {
+    await chatInput.fill(`/tasks-fixture ${mode}`);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText(`Fixture update: ${mode}`, { exact: true })).toBeVisible({ timeout: 20_000 });
+  };
+  const tasksControl = page.getByRole('button', { name: 'Tasks', exact: true });
+  for (const mode of ['unrelated', 'remove-silent']) {
+    await page.route(mountState, (route) => route.fulfill({ json: { running: false } }));
+    let releaseSnapshot, finishSnapshot;
+    const snapshotGate = new Promise((done) => { releaseSnapshot = done; });
+    const snapshotFinished = new Promise((done) => { finishSnapshot = done; });
+    let snapshotCaptured = false;
+    let snapshotError;
+    await page.route(connectedState, async (route) => {
+      try {
+        const response = await route.fetch();
+        assert.ok(response.ok(), `connection snapshot HTTP ${response.status()}`);
+        const body = await response.json();
+        assert.ok(body.state.extensionWidgets.some(({ key }) => key === 'tasks'), 'connection snapshot contains Tasks');
+        if (mode === 'remove-silent') body.state.extensionStatuses.push({ key: 'snapshot-sentinel', text: 'Held snapshot arrived' });
+        snapshotCaptured = true;
+        await snapshotGate;
+        await route.fulfill({ json: body });
+      } catch (error) { snapshotError = error; }
+      finally { finishSnapshot(); }
+    }, { times: 1 });
+    try {
+      await page.goto(`${origin}/?session=${A}`);
+      await expect.poll(() => snapshotCaptured || Boolean(snapshotError), { timeout: 45_000 }).toBe(true);
+      if (snapshotError) throw snapshotError;
+      if (mode === 'unrelated') await changeWidget(mode);
+      else {
+        const send = async (command) => {
+          await chatInput.fill(command);
+          await page.getByRole('button', { name: 'Send', exact: true }).click();
+        };
+        await send('/tasks-fixture live-silent');
+        await expect(page.getByText('Task live update', { exact: true })).toBeVisible();
+        await send('/tasks-fixture remove-silent');
+        await expect(tasksControl).toBeHidden();
+      }
+    } finally { releaseSnapshot(); }
+    await snapshotFinished;
+    await page.unroute(mountState);
+    if (snapshotError) throw snapshotError;
+    console.log(`SETUP: Tasks startup snapshot released after real ${mode} widget update`);
+    if (mode === 'unrelated') {
+      await expect(tasksControl, 'An unrelated widget event must not discard the Tasks snapshot').toBeVisible();
+    } else {
+      await expect(page.getByText('Held snapshot arrived', { exact: true })).toBeVisible();
+      await expect(tasksControl, 'An in-flight snapshot must not resurrect removed Tasks').toBeHidden();
+    }
+  }
+  await changeWidget('snapshot');
+  await page.reload();
   await expect(page.getByText('Tasks fixture A transcript', { exact: true })).toBeVisible({ timeout: 45_000 });
-  await expect(page.getByText('Independent fixture status', { exact: true })).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText('Fixture update: snapshot', { exact: true })).toBeVisible({ timeout: 45_000 });
+  console.log('PASS: startup snapshot survives unrelated widget events but cannot resurrect Tasks after removal');
   await expect(page.getByRole('button', { name: /\btodo, 1 line/ })).toBeVisible();
   console.log('Fixture transcript, status, and independent widget are visible');
 
@@ -175,7 +263,6 @@ await withAcceptanceCleanup(async () => {
   await expect(pane.getByText('Task A: snapshot', { exact: true })).toBeVisible();
   await expect(page.locator('.extension-status-shelf').getByRole('button', { name: /\btasks,/ })).toHaveCount(0);
   await expect(toggle).toHaveCount(1);
-  const chatInput = page.locator('textarea.chat-input-textarea');
   const dock = await pane.boundingBox();
   const composer = await chatInput.boundingBox();
   const tools = await page.getByRole('button', { name: 'Tool definitions', exact: true }).boundingBox();
@@ -185,6 +272,19 @@ await withAcceptanceCleanup(async () => {
   await chatInput.click();
   await expect(chatInput).toBeFocused();
   console.log('PASS: one-line snapshot opens in the main Tasks region without a footer duplicate');
+
+  await page.setViewportSize({ width: 641, height: 900 });
+  await expect(page.getByRole('button', { name: 'Hide sidebar', exact: true })).toBeInViewport();
+  await expect(pane).toBeInViewport();
+  await expect(toggle, 'Tasks stays fully visible with both desktop docks open').toBeInViewport({ ratio: 1 });
+  const compactTools = page.getByRole('button', { name: 'Tool definitions', exact: true });
+  await compactTools.scrollIntoViewIfNeeded();
+  await expect(compactTools).toBeInViewport({ ratio: 1 });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await compactTools.click();
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  console.log('PASS: compact desktop keeps Tasks fixed and left controls reachable');
 
   const route = (id) => `/?session=${id}`;
   const current = async (id) => {
@@ -226,17 +326,16 @@ await withAcceptanceCleanup(async () => {
     console.log(`PASS: explicit ${open ? 'open' : 'closed'} survives A → B → empty → A, refresh and a restarted Next process at ${origin}`);
   }
 
-  const changeWidget = async (mode) => {
-    await page.locator('textarea.chat-input-textarea').fill(`/tasks-fixture ${mode}`);
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByText(`Fixture update: ${mode}`, { exact: true })).toBeVisible({ timeout: 20_000 });
-  };
   await changeWidget('live');
   await expect(pane.getByText('Task live update', { exact: true })).toBeVisible();
   await changeWidget('blank');
   await expect(toggle).toBeHidden();
   await expect(pane).toBeHidden();
+  await page.getByRole('button', { name: 'Show file panel', exact: true }).click();
   await changeWidget('live');
+  await expect(toggle, 'Opening the workspace before Tasks arrive still takes priority').toHaveAttribute('aria-expanded', 'false');
+  await expect(pane).toBeHidden();
+  await toggle.click();
   await expect(pane.getByText('Task live update', { exact: true })).toBeVisible();
   await toggle.click();
   await changeWidget('remove');
@@ -259,17 +358,18 @@ await withAcceptanceCleanup(async () => {
   await reference.click();
   await (await popupReady).close();
   await expect(page).toHaveURL(`${origin}${route(A)}`);
-  const chatScroll = () => page.locator('.transcript-rows').evaluate((rows) => {
-    let parent = rows.parentElement;
-    while (parent && getComputedStyle(parent).overflowY !== 'auto') parent = parent.parentElement;
-    return parent?.scrollTop;
-  });
-  const chatBefore = await chatScroll();
-  assert.equal(typeof chatBefore, 'number');
+  const transcriptScroll = page.locator('.transcript-rows').locator('xpath=ancestor::*[contains(@class,"overflow-y-auto")][1]');
+  const scrollTop = (target) => target.evaluate((el) => el.scrollTop);
+  await transcriptScroll.evaluate((el) => { el.scrollTop = 0; });
+  await transcriptScroll.hover();
+  await page.mouse.wheel(0, 150);
+  await expect.poll(() => scrollTop(transcriptScroll), { message: 'The transcript must actually move down on wheel' }).toBeGreaterThan(0);
+  const chatBefore = await scrollTop(transcriptScroll);
+  assert.ok(await transcriptScroll.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop > 150), 'the transcript can still move downward');
   await scroll.hover();
   await page.mouse.wheel(0, 5000);
-  await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
-  await expect.poll(chatScroll).toBe(chatBefore);
+  await expect.poll(() => scrollTop(scroll)).toBeGreaterThan(100);
+  await expect.poll(() => scrollTop(transcriptScroll)).toBe(chatBefore);
   console.log('PASS: desktop dock geometry, ANSI, safe links and independent wheel scrolling');
 
   await showSidebarFiles(page);
@@ -310,7 +410,8 @@ await withAcceptanceCleanup(async () => {
     await page.keyboard.type(command);
     await page.keyboard.press('Enter');
   };
-  await runTerminal(windows ? "$v='persistent'; Write-Output ('TASKS-' + $v + '-' + $PID)" : "v=persistent; printf 'TASKS-%s-%s\\n' \"$v\" \"$$\"");
+  if (windows) await expect(rows).toContainText('Welcome to Node.js', { timeout: 30_000 });
+  await runTerminal(windows ? "var v='persistent'; console.log('TASKS-'+v+'-'+process.pid)" : "v=persistent; printf 'TASKS-%s-%s\\n' \"$v\" \"$$\"");
   await expect(rows).toContainText(/TASKS-persistent-\d+/);
   const token = (await rows.innerText()).match(/TASKS-persistent-(\d+)/)[1];
   const tabs = panel.getByRole('tab');
@@ -325,7 +426,7 @@ await withAcceptanceCleanup(async () => {
   await expect(pane).toBeHidden();
   assert.deepEqual(await tabs.allTextContents(), tabLabels);
   await expect(selectedTab).toHaveText(activeLabel);
-  await runTerminal(windows ? "Write-Output ('AFTER-' + $v + '-' + $PID)" : "printf 'AFTER-%s-%s\\n' \"$v\" \"$$\"");
+  await runTerminal(windows ? "console.log('AFTER-'+v+'-'+process.pid)" : "printf 'AFTER-%s-%s\\n' \"$v\" \"$$\"");
   await expect(rows).toContainText(`AFTER-persistent-${token}`);
 
   const hidePanel = panel.getByRole('button', { name: 'Hide file panel', exact: true });
@@ -351,11 +452,54 @@ await withAcceptanceCleanup(async () => {
   await expect(pane.getByText('Colored task', { exact: true })).toBeHidden();
   await pick(A);
   await expect(pane.getByText('Colored task', { exact: true })).toBeVisible();
-  console.log('PASS: right-tab order/selection, open and closed states, live terminal, child/side isolation and non-persistent yield');
+  console.log(`PASS: right-tab order/selection, open and closed states, ${windows ? 'fixture Node REPL in a real PTY' : 'live test terminal'}, child/side isolation and non-persistent yield`);
+
+  await pick(B);
+  await shown(B, true);
+  await page.getByRole('button', { name: 'Search conversations', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Search all conversations...', exact: true });
+  await search.fill('fixture side transcript');
+  await page.getByRole('button', { name: /Tasks fixture side transcript/i }).click();
+  await expect(page).toHaveURL(`${origin}${route(A)}`);
+  await expect(panel.getByText(transcript(SIDE), { exact: true })).toBeVisible({ timeout: 45_000 });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(pane).toBeHidden();
+  if (await search.isVisible()) await search.fill('');
+  await pick(B);
+  await shown(B, true);
+  console.log('PASS: cross-session side search reveals its tab without closing the global Tasks preference');
+
+  // Start the real fork on A, but deliver its response after choosing a child
+  // in the same family. Its tab opens beside the current selection, not A.
+  await pick(A);
+  await expect(pane).toBeVisible();
+  let releaseFork;
+  const forkGate = new Promise((done) => { releaseFork = done; });
+  let forkCaptured = false;
+  await page.route(`${origin}/api/sessions/${A}/fork`, async (route) => {
+    const response = await route.fetch();
+    forkCaptured = response.ok();
+    await forkGate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await chatInput.first().fill('/side');
+    await page.getByRole('button', { name: 'Send', exact: true }).first().click();
+    await expect.poll(() => forkCaptured).toBe(true);
+    await agents.click();
+    await childRow.click();
+    await expect(page).toHaveURL(`${origin}${route(CHILD)}`);
+    await shown(CHILD, true);
+  } finally { releaseFork(); }
+  await expect(panel.getByRole('tab', { selected: true, name: /Side chat/i })).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(pane).toBeHidden();
+  console.log('PASS: /side resolving into the current family workspace yields on that selection');
 
   const phoneContext = await browser.newContext({ locale: 'en-US', viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   await phoneContext.route((url) => url.origin !== origin, (route) => route.abort());
   page = await phoneContext.newPage();
+  page.setDefaultNavigationTimeout(60_000);
   toggle = tasksToggle(page);
   pane = tasksPane(page);
   await page.goto(`${origin}${route(B)}`);
@@ -378,6 +522,35 @@ await withAcceptanceCleanup(async () => {
   assert.ok(box.x >= 0 && box.x + box.width <= 321 && box.y >= toggleBox.y + toggleBox.height - 1 && box.y + box.height <= 641,
     'Tasks drawer stays below the accessible toolbar and inside the mobile viewport');
   const close = pane.getByRole('button', { name: 'Close', exact: true });
+  await close.focus();
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    await close.evaluate((el, options) => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...options });
+      el.dispatchEvent(event);
+      if (event.defaultPrevented) throw new Error('IME Escape should be left to composition');
+    }, ime);
+    await expect(pane).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap();
+  await page.getByRole('button', { name: 'Settings', exact: true }).tap();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(pane).toBeVisible();
+  const hideSidebar = page.getByRole('button', { name: 'Hide sidebar', exact: true });
+  if (await hideSidebar.isVisible()) await hideSidebar.press('Enter');
+  await page.locator('textarea.chat-input-textarea').fill('/tasks-fixture dialog');
+  await page.getByRole('button', { name: 'Send', exact: true }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Tasks fixture dialog', exact: true });
+  await expect(dialog).toBeVisible();
+  await close.focus(); // A request can appear while focus is on the drawer.
+  await page.keyboard.press('Escape');
+  await expect(pane).toBeVisible();
+  await dialog.getByRole('button', { name: 'Confirm', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(pane).toBeVisible();
   await close.focus();
   await page.keyboard.press('Escape');
   await expect(pane).toBeHidden();

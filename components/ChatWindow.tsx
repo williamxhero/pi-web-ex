@@ -306,7 +306,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused, addNotice,
+    notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused, addNotice,
     isAutoModelSelection,
     isAutoThinkingSelection,
     defaultModel,
@@ -325,6 +325,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, requestArgumentCompletions, loadAllModels, scrollUserMsgToTop,
     loadContext, activeLeafId, scrollToBottom, scrollToMessage,
   } = useAgentSession({
+    projectTasks: Boolean(onTasksChange),
     session, sessionRunning, newSessionCwd, newSessionDraftKey, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen, sessionDetailsRequested,
     onOpenSettings, onDebugSnapshotReaderChange, t,
@@ -336,17 +337,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onLoopToDoneChange?.(loopEnabled, sendToolbarCommand, loopPhase);
   }, [loopPhase, loopEnabled, onLoopToDoneChange, sendToolbarCommand]);
   const showTasksInToolbar = Boolean(onTasksChange);
-  const { tasksWidget, footerWidgets } = useMemo(() => {
-    if (!showTasksInToolbar) return { tasksWidget: undefined, footerWidgets: extensionWidgets };
-    const isTasksWidget = (widget: ExtensionWidgetItem) => widget.key === "tasks";
-    const widget = extensionWidgets.find(isTasksWidget);
-    return {
-      tasksWidget: widget?.lines.some((line) => stripAnsi(line).trim()) ? widget : undefined,
-      footerWidgets: widget ? extensionWidgets.filter((item) => !isTasksWidget(item)) : extensionWidgets,
-    };
-  }, [extensionWidgets, showTasksInToolbar]);
+  const footerWidgets = useMemo(() => showTasksInToolbar && extensionWidgets.some((widget) => widget.key === "tasks")
+    ? extensionWidgets.filter((widget) => widget.key !== "tasks") : extensionWidgets, [extensionWidgets, showTasksInToolbar]);
   useEffect(() => {
-    onTasksChange?.(tasksWidget);
+    onTasksChange?.(tasksWidget?.lines.some((line) => stripAnsi(line).trim()) ? tasksWidget : undefined);
   }, [onTasksChange, tasksWidget]);
   // Only whether a reply is streaming and has content yet: the chunks themselves
   // re-render StreamingReply alone.

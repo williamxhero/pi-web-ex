@@ -90,6 +90,7 @@ import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
 import { sideChatHit } from "@/lib/session-search-hit";
 import { getAgentStripMembers, getAgentsBadge, getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
+import { listenForPanelEscape } from "@/lib/stacked-dialog";
 import { focusIfLost } from "@/lib/stacked-dialog";
 import { loadAgentStripLocked, saveAgentStripLocked } from "@/lib/agent-strip-lock";
 import { claimDoneChime } from "@/lib/done-chime";
@@ -262,7 +263,13 @@ export function AppShell() {
   );
   const [initialCwdError, setInitialCwdError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [sessionKey, setSessionKey] = useState(0);
+  const [{ sessionKey, tasksYielded }, setChatSelection] = useState({ sessionKey: 0, tasksYielded: false });
+  const resetChatSelection = useCallback((tasksYielded = false) => {
+    setChatSelection((prev) => ({ sessionKey: prev.sessionKey + 1, tasksYielded }));
+  }, []);
+  const yieldTasks = useCallback(() => {
+    setChatSelection((prev) => prev.tasksYielded ? prev : { ...prev, tasksYielded: true });
+  }, []);
   const selectedTasksId = selectedSession?.id;
   const [tasksSnapshot, setTasksSnapshot] = useState<{ sessionKey: number; sessionId: string | undefined; widget: ExtensionWidgetItem }>();
   const handleTasksChange = useCallback((widget: ExtensionWidgetItem | undefined) => {
@@ -272,10 +279,7 @@ export function AppShell() {
     ? tasksSnapshot.widget : undefined;
   const tasksPreference = tasksChoice.use();
   // Opening another right-hand view yields for this selection, not for the browser.
-  const tasksSelection = `${sessionKey}:${selectedTasksId ?? ""}`;
-  const [yieldedTasksSelection, setYieldedTasksSelection] = useState<string | null>(null);
-  const yieldTasks = useCallback(() => setYieldedTasksSelection(tasksSelection), [tasksSelection]);
-  const openTasksWidget = tasksPreference === "open" && yieldedTasksSelection !== tasksSelection ? tasks : undefined;
+  const openTasksWidget = tasksPreference === "open" && !tasksYielded ? tasks : undefined;
   const tasksOpen = openTasksWidget !== undefined;
   const tasksButtonRef = useRef<HTMLButtonElement>(null);
   const closeTasks = useCallback(() => {
@@ -597,24 +601,17 @@ export function AppShell() {
       setActiveTopPanel(null);
       setMobileToolbarMoreOpen(false);
     }
-    if (tasksOpen) {
-      yieldTasks();
-      setRightPanelOpen(true);
-    } else {
-      setRightPanelOpen((open) => !open);
-    }
-  }, [isMobile, tasksOpen, yieldTasks]);
+    if (!rightPanelVisible) yieldTasks();
+    setRightPanelOpen(!rightPanelVisible);
+  }, [isMobile, rightPanelVisible, yieldTasks]);
 
   useEffect(() => {
-    if (!isMobile || !tasksOpen || mobileToolbarMoreOpen || activeTopPanel) return;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      closeTasks();
-    };
-    document.addEventListener("keydown", handleEscape);
-    return () => document.removeEventListener("keydown", handleEscape);
-  }, [activeTopPanel, closeTasks, isMobile, mobileToolbarMoreOpen, tasksOpen]);
+    if (!isMobile || !tasksOpen || mobileToolbarMoreOpen || activeTopPanel || settingsSection) return;
+    // React dialog handlers and stacked modals get first refusal. An open
+    // extension dialog can also have focus outside it.
+    return listenForPanelEscape(document, closeTasks, () =>
+      !Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.getClientRects().length > 0));
+  }, [activeTopPanel, closeTasks, isMobile, mobileToolbarMoreOpen, settingsSection, tasksOpen]);
 
   const handleRightPanelExpandToggle = useCallback(() => {
     setActiveTopPanel(null);
@@ -973,7 +970,7 @@ export function AppShell() {
       // the null-session welcome mount from the switch would never load
       // the restored session's messages.
       setSelectedSession(s);
-      setSessionKey((k) => k + 1);
+      resetChatSelection();
       if (new URLSearchParams(window.location.search).get("session") !== s.id) {
         router.replace(`?session=${encodeURIComponent(s.id)}`, { scroll: false });
       }
@@ -990,7 +987,7 @@ export function AppShell() {
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
       });
-  }, [router, sessionCatalog]);
+  }, [resetChatSelection, router, sessionCatalog]);
 
   const handleCwdChange = useCallback((
     cwd: string | null,
@@ -1045,7 +1042,7 @@ export function AppShell() {
       if (prev && prev !== cwd) return null;
       return prev;
     });
-    setSessionKey((k) => k + 1);
+    resetChatSelection();
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
@@ -1063,9 +1060,9 @@ export function AppShell() {
       if (!skipWorkspaceRestore) restoreWorkspaceContext(newProject, cwd);
     }
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
+  }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, newSessionCwd, resetChatSelection, router, selectedSession, restoreWorkspaceContext]);
 
-  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number, options?: SelectSessionOptions) => {
+  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number, options?: SelectSessionOptions & { revealSideTab?: boolean }) => {
     setSearchTarget(entryId ? { sessionId: session.id, entryId, blockIndex } : null);
     invalidateWorkspaceRestore();
     const activeDraftKey = activeNewSessionDraftKeyRef.current;
@@ -1089,6 +1086,7 @@ export function AppShell() {
       const sameProject =
         workspaceKeyOf(selectedSession) === workspaceKeyOf(session);
       if (selectedSession.id === session.id && sameProject) {
+        if (options?.revealSideTab) yieldTasks();
         if (isMobile) setSidebarOpen(false);
         return;
       }
@@ -1096,7 +1094,7 @@ export function AppShell() {
     hotSessions.claim(session.id, !session.transient && !isHiddenRelation(session.relation));
     setNewSessionCwd(null);
     setSelectedSession(session);
-    setSessionKey((k) => k + 1);
+    resetChatSelection(options?.revealSideTab);
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
@@ -1120,7 +1118,7 @@ export function AppShell() {
     if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [activeCwd, changeFileWorkspace, hotSessions, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
+  }, [activeCwd, changeFileWorkspace, hotSessions, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, resetChatSelection, selectedSession, yieldTasks]);
 
   const handleNewSession = useCallback((sessionId: string, cwd: string, projectKey?: string | null, options?: NewSessionOptions) => {
     invalidateWorkspaceRestore();
@@ -1154,7 +1152,7 @@ export function AppShell() {
     setNewSessionDraftId(sessionId);
     setSelectedSession(null);
     setNewSessionCwd(cwd);
-    setSessionKey((k) => k + 1);
+    resetChatSelection();
     setBranchTree([]);
     setBranchActiveLeafId(null);
     setBranchSwitchLocked(false);
@@ -1174,7 +1172,7 @@ export function AppShell() {
         chatInputRef.current?.focus();
       });
     }
-  }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, isMobile, newSessionCwd, router, selectedSession]);
+  }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, isMobile, newSessionCwd, resetChatSelection, router, selectedSession]);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -1374,7 +1372,7 @@ export function AppShell() {
     invalidateWorkspaceRestore();
     activeNewSessionDraftKeyRef.current = null;
     setRefreshKey((k) => k + 1);
-    setSessionKey((k) => k + 1);
+    resetChatSelection();
     setNewSessionCwd(null);
     setSelectedSession((prev) => ({
       ...(prev ?? { path: "", cwd: "", created: "", modified: "", messageCount: 0, firstMessage: "" }),
@@ -1383,7 +1381,7 @@ export function AppShell() {
     }));
     hydrateSelectedSession(newSessionId);
     router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
-  }, [handleSelectSession, invalidateWorkspaceRestore, router, hydrateSelectedSession]);
+  }, [handleSelectSession, invalidateWorkspaceRestore, resetChatSelection, router, hydrateSelectedSession]);
 
   // The sidebar calls this when the initial session is not in its list.
   const handleInitialRestoreDone = useCallback(() => {
@@ -1411,7 +1409,7 @@ export function AppShell() {
       activeNewSessionDraftKeyRef.current = cwd ? `new:${draftId}:${cwd}` : null;
       setSelectedSession(null);
       setNewSessionCwd(cwd ?? null);
-      setSessionKey((k) => k + 1);
+      resetChatSelection();
       setBranchTree([]);
       setBranchActiveLeafId(null);
       setBranchSwitchLocked(false);
@@ -1421,7 +1419,7 @@ export function AppShell() {
       setActiveTopPanel((panel) => panel === "debug" ? panel : null);
       router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false });
     }
-  }, [hotSessions, invalidateWorkspaceRestore, router]);
+  }, [hotSessions, invalidateWorkspaceRestore, resetChatSelection, router]);
 
   const revealRightWorkspace = useCallback(() => {
     yieldTasks();
@@ -1516,7 +1514,7 @@ export function AppShell() {
     if (!target || !parent) return;
     // The side chat is listed at once: a tab restore keeps only listed sessions.
     setSessionCatalog((prev) => (prev.some((item) => item.id === session.id) ? prev : [session, ...prev]));
-    if (!openSideChatTab(session, target.label)) handleSelectSession(parent);
+    if (!openSideChatTab(session, target.label)) handleSelectSession(parent, false, undefined, undefined, { revealSideTab: true });
   }, [handleSelectSession, openSideChatTab, sessionCatalog, translate]);
 
   // `/side` landed (hooks/useAgentSession): open the forked chat's tab, seed
@@ -1732,13 +1730,13 @@ export function AppShell() {
       setProjectTrust(data);
       setProjectTrustDialogOpen(false);
       setModelsRefreshKey((key) => key + 1);
-      setSessionKey((key) => key + 1);
+      resetChatSelection();
     } catch (error) {
       setProjectTrustError({ error: errorMessage(error) });
     } finally {
       setProjectTrustBusy(false);
     }
-  }, [projectTrustBusy, projectTrustCwd]);
+  }, [projectTrustBusy, projectTrustCwd, resetChatSelection]);
 
   // The restricted-mode banner and Settings › MCP's trust notice open the same dialog.
   const openProjectTrustDialog = useCallback(() => {
@@ -2742,14 +2740,14 @@ export function AppShell() {
             </div>
           )}
           {!isMobile && (
-            <>
+            <div className="desktop-toolbar-actions">
               {renderProjectTrustWarning(false)}
               {renderChatToolbarActions(false)}
               {renderDebugButton(false)}
               {renderSessionStatsButton(false)}
-            </>
+              {renderMainFileToggle(false)}
+            </div>
           )}
-          {!isMobile && renderMainFileToggle(false)}
           {isMobile && sessionHasBranches && (
             <BranchNavigator
               tree={branchTree}
@@ -2775,7 +2773,7 @@ export function AppShell() {
               onClick={() => {
                 if (tasksOpen) closeTasks();
                 else {
-                  setYieldedTasksSelection(null);
+                  setChatSelection((prev) => ({ ...prev, tasksYielded: false }));
                   tasksChoice.set("open");
                   setMobileToolbarMoreOpen(false);
                 }
@@ -3332,7 +3330,7 @@ export function AppShell() {
           setSettingsSection(null);
           setModelsRefreshKey((key) => key + 1);
         }}
-        onSessionReloaded={() => setSessionKey((key) => key + 1)}
+        onSessionReloaded={() => resetChatSelection()}
         globalModelDefaults={globalModelDefaults}
         projectTrust={projectTrust}
         onOpenTrustDialog={openProjectTrustDialog}

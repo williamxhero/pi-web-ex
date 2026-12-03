@@ -267,6 +267,8 @@ export interface UseAgentSessionOptions {
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
   deferInitialScroll?: boolean;
+  /** Main chat lifts Tasks out of the normal extension widget shelf. */
+  projectTasks?: boolean;
   /** A fresh composer's model and reasoning picks to start with: the composer it replaces had them. */
   initialNewSessionChoices?: NewSessionChoices | null;
   /** A fresh composer reports its own model and reasoning picks, on mount and as they change. */
@@ -566,6 +568,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const extensionStatusEventVersion = useRef(0);
   const extensionWidgetEventVersion = useRef(0);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
+  const tasksEventVersion = useRef(0);
+  const tasksSnapshotAppliedId = useRef(0);
+  const [tasksWidget, setTasksWidget] = useState<ExtensionWidgetItem>();
+  const projectTasks = opts.projectTasks === true;
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
 
   const eventConnectionRef = useRef<AgentEventConnection | null>(null);
@@ -857,18 +863,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (typeof state?.totalActiveMs === "number") setLiveTotalActiveMs({ sessionId: sid, value: state.totalActiveMs });
   }, []);
 
+  const applyTasksSnapshot = useCallback((state: AgentStateResponse | undefined, sid: string, version: number, requestId: number) => {
+    // An unrelated widget doesn't supersede Tasks. A live Tasks event (even a
+    // removal), or a newer applied snapshot, wins over an in-flight read.
+    if (!projectTasks || state?.extensionWidgets === undefined || !sessionHookMountedRef.current
+      || sessionIdRef.current !== sid || endedSessionRef.current === sid
+      || version !== tasksEventVersion.current || requestId <= tasksSnapshotAppliedId.current) return;
+    tasksSnapshotAppliedId.current = requestId;
+    setTasksWidget(state.extensionWidgets?.find((widget) => widget.key === "tasks"));
+  }, [projectTasks]);
+
   const refreshContextUsage = useCallback(async (sid: string, includeExtensionUi = false) => {
     const runId = promptRunIdRef.current;
     const requestId = ++contextUsageRequestIdRef.current;
     const statusVersion = extensionStatusEventVersion.current;
     const widgetVersion = extensionWidgetEventVersion.current;
+    const tasksVersion = tasksEventVersion.current;
     try {
       const res = await fetch(agentStatusUrl(sid));
       if (!res.ok) return;
       const data = await res.json() as { state?: AgentStateResponse };
       applyLiveUsage(data.state, sid, runId, requestId);
-      // A cold session_start may publish before SSE subscribes and after the
-      // mount's state read. Use this existing snapshot, unless a live event won.
+      // A cold session_start may publish before SSE subscribes and after the mount's state read.
       if (includeExtensionUi && sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid) {
         if (statusVersion === extensionStatusEventVersion.current && data.state?.extensionStatuses !== undefined) {
           setExtensionStatuses(data.state.extensionStatuses);
@@ -876,11 +892,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (widgetVersion === extensionWidgetEventVersion.current && data.state?.extensionWidgets !== undefined) {
           setExtensionWidgets(data.state.extensionWidgets);
         }
+        applyTasksSnapshot(data.state, sid, tasksVersion, requestId);
       }
     } catch {
       // A later message or the running-state poll retries the usage read.
     }
-  }, [applyLiveUsage]);
+  }, [applyLiveUsage, applyTasksSnapshot]);
 
   const loadSelectedState = useCallback(async (sid: string) => {
     const runId = promptRunIdRef.current;
@@ -888,6 +905,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const stateRead = ++stateReadSequence.current;
     const statusVersion = extensionStatusEventVersion.current;
     const widgetVersion = extensionWidgetEventVersion.current;
+    const tasksVersion = tasksEventVersion.current;
     const usageRequestId = ++contextUsageRequestIdRef.current;
     try {
       const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
@@ -906,6 +924,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
       if (liveState.extensionStatuses !== undefined && statusVersion === extensionStatusEventVersion.current) setExtensionStatuses(liveState.extensionStatuses ?? []);
       if (liveState.extensionWidgets !== undefined && widgetVersion === extensionWidgetEventVersion.current) setExtensionWidgets(liveState.extensionWidgets ?? []);
+      applyTasksSnapshot(liveState, sid, tasksVersion, usageRequestId);
       if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
       if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
       return agentState;
@@ -913,7 +932,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to load agent state:", e);
       return null;
     }
-  }, [applyLiveUsage, syncLiveModel]);
+  }, [applyLiveUsage, applyTasksSnapshot, syncLiveModel]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
@@ -1731,6 +1750,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       case "setWidget":
         extensionWidgetEventVersion.current += 1;
+        if (projectTasks && request.widgetKey === "tasks") {
+          if (!sessionHookMountedRef.current || !sessionIdRef.current) break;
+          tasksEventVersion.current += 1;
+          setTasksWidget(request.widgetLines === undefined ? undefined : {
+            key: request.widgetKey,
+            lines: request.widgetLines,
+            placement: request.widgetPlacement ?? "aboveEditor",
+          });
+          break;
+        }
         setExtensionWidgets((prev) => updateExtensionWidgets(
           prev,
           request.widgetKey,
@@ -1751,7 +1780,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           : upsertExtensionUiRequest(queue, request));
         break;
     }
-  }, [addNotice, onAttentionNeeded, opts.chatInputRef]);
+  }, [addNotice, onAttentionNeeded, opts.chatInputRef, projectTasks]);
 
   const settleUiStage = useCallback(() => {
     const wasRunning = agentRunningRef.current;
@@ -1929,6 +1958,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!agentRunningRef.current || sessionIdRef.current !== sid) return;
     const runId = promptRunIdRef.current;
     const usageRequestId = ++contextUsageRequestIdRef.current;
+    const tasksVersion = tasksEventVersion.current;
     try {
       const res = await fetch(agentStatusUrl(sid));
       if (!res.ok) return;
@@ -1957,6 +1987,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (state) {
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
+        applyTasksSnapshot(state, sid, tasksVersion, usageRequestId);
         // The poll leaves the prompt out: read the one the run ended with once, as agent_end does.
         fetch(`/api/agent/${encodeURIComponent(sid)}`)
           .then((r) => r.ok ? r.json() : null)
@@ -1970,7 +2001,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [applyLiveUsage, finishPromptWithoutStream, syncLiveModel]);
+  }, [applyLiveUsage, applyTasksSnapshot, finishPromptWithoutStream, syncLiveModel]);
 
   // Recovery net for missed SSE events: while the agent is running, verify
   // against the server periodically and whenever the tab returns to the
@@ -2138,6 +2169,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const sid = sessionIdRef.current;
           const runId = promptRunIdRef.current;
           const usageRequestId = ++contextUsageRequestIdRef.current;
+          const tasksVersion = tasksEventVersion.current;
           loadSession(sid);
           fetch(`/api/agent/${encodeURIComponent(sid)}`)
             .then((r) => r.ok ? r.json() : null)
@@ -2148,6 +2180,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
               if (d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
               if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
+              applyTasksSnapshot(d.state, sid, tasksVersion, usageRequestId);
               // Aborted turns can leave messages queued in pi (delivered with the
               // next turn); dead wrapper (no state) means the queue is gone.
               setQueuedMessages(normalizeQueuedMessages(d.state?.queuedMessages));
@@ -2449,7 +2482,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setExtensionDialogs((queue) => removeExtensionUiRequest(queue, event.id as string));
         break;
     }
-  }, [addNotice, applyLiveUsage, opts.chatInputRef, cancelEventStreamGrace, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
+  }, [addNotice, applyLiveUsage, applyTasksSnapshot, opts.chatInputRef, cancelEventStreamGrace, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -3418,6 +3451,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       clearSlashCommands();
       setExtensionStatuses([]);
       setExtensionWidgets([]);
+      if (projectTasks) setTasksWidget(undefined);
+      const tasksVersion = ++tasksEventVersion.current;
+      const usageRequestId = ++contextUsageRequestIdRef.current;
       const [state] = await Promise.all([
         sendAgentCommand<AgentStateResponse>(activeSessionId, { type: "get_state" }),
         loadTools(activeSessionId),
@@ -3425,12 +3461,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId) {
         setSystemPrompt(state.systemPrompt ?? "");
         setExtensionStatuses(state.extensionStatuses ?? []);
+        applyTasksSnapshot(state, activeSessionId, tasksVersion, usageRequestId);
         syncLiveModel(state);
       }
     } catch (e) {
       console.error("Failed to set tools:", e);
     }
-  }, [cancelEventStreamGrace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, setToolPresetState, syncLiveModel]);
+  }, [applyTasksSnapshot, cancelEventStreamGrace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, projectTasks, setToolPresetState, syncLiveModel]);
 
   const scrollToMessage = useCallback((element: HTMLElement, viewportOffset = 16) => {
     const container = scrollContainerRef.current;
@@ -3863,7 +3900,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices: noticeState.visible, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
+    notices: noticeState.visible, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
     defaultModel: newSessionDefaultModel,

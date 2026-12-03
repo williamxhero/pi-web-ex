@@ -65,9 +65,9 @@ export function listenForStackedDialogEscape(target: EscapeKeyTarget, onEscape: 
  * unhandled: closing would throw away what was typed, such as an Add draft.
  * Returns the cleanup.
  */
-export function listenForPanelEscape(target: EscapeKeyTarget, onEscape: () => void): () => void {
+export function listenForPanelEscape(target: EscapeKeyTarget, onEscape: () => void, canClose = () => true): () => void {
   const handleKeyDown: KeyDownListener = (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || cancelsComposition(event)) return;
+    if (event.key !== "Escape" || event.defaultPrevented || cancelsComposition(event) || !canClose()) return;
     event.preventDefault();
     onEscape();
   };
