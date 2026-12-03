@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { cancelsComposition, hasVisibleDialog } from "@/lib/stacked-dialog";
 
 // ---------------------------------------------------------------------------
 // Module-level registry — ChatWindow registers the abort handler here so that
@@ -22,15 +23,16 @@ export function registerAbortHandler(handler: (() => void) | null): void {
  * has its own Esc logic). Marked handled already (`defaultPrevented`), it was
  * something nearer's: Settings, a menu or a viewer that closed on it. Those
  * listen on `document` or below and run before this one on `window`, and
- * closing them must not stop a run as well. Returns whether it stopped the
- * agent.
+ * closing them must not stop a run as well. Composition and visible dialogs
+ * own the key even when it reaches this listener. Returns whether it stopped
+ * the agent.
  */
-export function handleGlobalEscape(event: KeyboardEvent): boolean {
-  if (event.key !== "Escape" || event.defaultPrevented || !globalAbortHandler) return false;
+export function handleGlobalEscape(event: KeyboardEvent, doc: Pick<Document, "querySelectorAll"> | undefined = globalThis.document): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented || !globalAbortHandler || cancelsComposition(event)) return false;
 
   const tag = (event.target as HTMLElement | null)?.tagName;
   // Let textarea/input handle Esc internally (ChatInput menus / stop).
-  if (tag === "TEXTAREA" || tag === "INPUT") return false;
+  if (tag === "TEXTAREA" || tag === "INPUT" || (doc && hasVisibleDialog(doc))) return false;
 
   event.preventDefault();
   globalAbortHandler();

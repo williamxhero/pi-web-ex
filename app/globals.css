@@ -2779,6 +2779,9 @@ span.token.table {
   flex: 1;
   min-width: 0;
   height: 100%;
+}
+.desktop-toolbar-actions,
+.wide-mobile-toolbar-actions {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;

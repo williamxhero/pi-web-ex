@@ -17,6 +17,14 @@ function callbackBody(name, nextName) {
   return source.slice(start, end);
 }
 
+function installChatSelectionStubs(context) {
+  context.resetChatSelection = (tasksYielded = false) => {
+    context.sessionKey += 1;
+    context.tasksYielded = tasksYielded;
+  };
+  context.yieldTasks = () => { context.tasksYielded = true; };
+}
+
 test("a linked session that is gone gets no other session in its place (#1168)", async (t) => {
   const callbacks = [
     callbackBody("restoreWorkspaceContext", "handleCwdChange"),
@@ -60,6 +68,7 @@ test("a linked session that is gone gets no other session in its place (#1168)",
           context[state] = typeof value === "function" ? value(context[state]) : value;
         };
       }
+      installChatSelectionStubs(context);
       vm.runInContext(stripTypeScriptTypes(`${callbacks}
         globalThis.navigate = { handleCwdChange, handleInitialRestoreDone };
       `), context);
@@ -148,6 +157,7 @@ test("New restores the draft after session navigation and workspace auto-restore
           context[state] = typeof value === "function" ? value(context[state]) : value;
         };
       }
+      installChatSelectionStubs(context);
       vm.runInContext(stripTypeScriptTypes(`${callbacks}
         globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession };
       `), context);
@@ -262,6 +272,7 @@ test("New in another project adopts it up front and parks the composer's draft",
     context.activeFileTabId = null;
     context.rightPanelOpen = false;
   };
+  installChatSelectionStubs(context);
   vm.runInContext(stripTypeScriptTypes(`${callbacks}
     globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession };
   `), context);
@@ -352,6 +363,7 @@ test("the composer's bar moves the fresh composer's draft and model picks instea
     context.activeFileTabId = null;
     context.rightPanelOpen = false;
   };
+  installChatSelectionStubs(context);
   vm.runInContext(stripTypeScriptTypes(`${callbacks}
     globalThis.navigate = { handleCwdChange, handleNewSession };
   `), context);
@@ -520,6 +532,7 @@ test("a new session puts the caret in the fresh composer on desktop only (#1313)
     };
   }
   context.changeFileWorkspace = () => {};
+  installChatSelectionStubs(context);
   vm.runInContext(stripTypeScriptTypes(`${callbacks}
     globalThis.navigate = { handleNewSession };
   `), context);

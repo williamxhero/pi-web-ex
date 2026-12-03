@@ -90,8 +90,7 @@ import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
 import { sideChatHit } from "@/lib/session-search-hit";
 import { getAgentStripMembers, getAgentsBadge, getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
-import { listenForPanelEscape } from "@/lib/stacked-dialog";
-import { focusIfLost } from "@/lib/stacked-dialog";
+import { focusIfLost, hasVisibleDialog, listenForPanelEscape } from "@/lib/stacked-dialog";
 import { loadAgentStripLocked, saveAgentStripLocked } from "@/lib/agent-strip-lock";
 import { claimDoneChime } from "@/lib/done-chime";
 import { LoopPhaseIcon } from "./LoopPhaseIcon";
@@ -266,6 +265,9 @@ export function AppShell() {
   const [{ sessionKey, tasksYielded }, setChatSelection] = useState({ sessionKey: 0, tasksYielded: false });
   const resetChatSelection = useCallback((tasksYielded = false) => {
     setChatSelection((prev) => ({ sessionKey: prev.sessionKey + 1, tasksYielded }));
+  }, []);
+  const remountChat = useCallback(() => {
+    setChatSelection((prev) => ({ ...prev, sessionKey: prev.sessionKey + 1 }));
   }, []);
   const yieldTasks = useCallback(() => {
     setChatSelection((prev) => prev.tasksYielded ? prev : { ...prev, tasksYielded: true });
@@ -609,8 +611,7 @@ export function AppShell() {
     if (!isMobile || !tasksOpen || mobileToolbarMoreOpen || activeTopPanel || settingsSection) return;
     // React dialog handlers and stacked modals get first refusal. An open
     // extension dialog can also have focus outside it.
-    return listenForPanelEscape(document, closeTasks, () =>
-      !Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog.getClientRects().length > 0));
+    return listenForPanelEscape(document, closeTasks, () => !hasVisibleDialog(document));
   }, [activeTopPanel, closeTasks, isMobile, mobileToolbarMoreOpen, settingsSection, tasksOpen]);
 
   const handleRightPanelExpandToggle = useCallback(() => {
@@ -1730,13 +1731,13 @@ export function AppShell() {
       setProjectTrust(data);
       setProjectTrustDialogOpen(false);
       setModelsRefreshKey((key) => key + 1);
-      resetChatSelection();
+      remountChat();
     } catch (error) {
       setProjectTrustError({ error: errorMessage(error) });
     } finally {
       setProjectTrustBusy(false);
     }
-  }, [projectTrustBusy, projectTrustCwd, resetChatSelection]);
+  }, [projectTrustBusy, projectTrustCwd, remountChat]);
 
   // The restricted-mode banner and Settings › MCP's trust notice open the same dialog.
   const openProjectTrustDialog = useCallback(() => {
@@ -1970,7 +1971,7 @@ export function AppShell() {
   const renderChatToolbarActions = (mobile: boolean) => {
     if (!mobile && !showChat) return null;
     return (
-      <div style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
+      <div style={{ display: "flex", alignItems: "stretch", height: "100%", flexShrink: 0 }}>
         <button
           type="button"
           onClick={() => {
@@ -2310,7 +2311,8 @@ export function AppShell() {
           // The Debug button before it takes the free space (renderDebugButton).
           marginLeft: 0,
           display: "flex", alignItems: "center", justifyContent: "flex-end",
-          flex: mobile ? 1 : undefined,
+          // In the scrolling row, keep a full touch target instead of collapsing the stats.
+          flex: mobile ? (isNarrowMobile ? 1 : `1 0 ${TOP_BAR_ICON_BUTTON_SIZE}`) : undefined,
           minWidth: 0,
           gap: mobile ? 7 : 10,
           paddingLeft: mobile ? 6 : 12,
@@ -2663,6 +2665,7 @@ export function AppShell() {
             <div
               ref={mobileToolbarRef}
               data-mobile-toolbar="true"
+              className={isNarrowMobile ? undefined : "wide-mobile-toolbar-actions"}
               style={{
                 position: "relative",
                 display: "flex",
@@ -3330,7 +3333,7 @@ export function AppShell() {
           setSettingsSection(null);
           setModelsRefreshKey((key) => key + 1);
         }}
-        onSessionReloaded={() => resetChatSelection()}
+        onSessionReloaded={remountChat}
         globalModelDefaults={globalModelDefaults}
         projectTrust={projectTrust}
         onOpenTrustDialog={openProjectTrustDialog}

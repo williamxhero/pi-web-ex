@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleGlobalEscape, isNewSessionShortcut, registerAbortHandler } from "./useKeyboardShortcuts.ts";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const { handleGlobalEscape, isNewSessionShortcut, registerAbortHandler } = await jiti.import("./useKeyboardShortcuts.ts");
 
 function keydown(key, { tagName = "BUTTON", defaultPrevented = false } = {}) {
   return {
@@ -38,6 +41,30 @@ test("an Escape something nearer already handled does not stop the agent too", (
   assert.equal(handleGlobalEscape(keydown("Escape", { tagName: "TEXTAREA" })), false);
   assert.equal(handleGlobalEscape(keydown("Escape", { tagName: "INPUT" })), false);
   assert.equal(stopped, 0);
+});
+
+test("Escape on a drawer button leaves composition and visible dialogs alone during a run", (t) => {
+  let stopped = 0;
+  registerAbortHandler(() => { stopped += 1; });
+  t.after(() => registerAbortHandler(null));
+
+  const dialogs = [{ getClientRects: () => [] }]; // A mounted but hidden dialog.
+  const document = { querySelectorAll: () => dialogs };
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = Object.assign(keydown("Escape"), composition);
+    assert.equal(handleGlobalEscape(event, document), false);
+    assert.equal(event.defaultPrevented, false, "the input method keeps its Escape");
+  }
+  dialogs.push({ getClientRects: () => [{}] });
+  // A dialog with only a local handler can open while focus is still on the drawer.
+  const outsideDialog = keydown("Escape");
+  assert.equal(handleGlobalEscape(outsideDialog, document), false);
+  assert.equal(outsideDialog.defaultPrevented, false);
+  assert.equal(stopped, 0);
+
+  dialogs.pop();
+  assert.equal(handleGlobalEscape(keydown("Escape"), document), true, "a hidden dialog does not block Stop");
+  assert.equal(stopped, 1);
 });
 
 test("with no run to stop, Escape is left alone", () => {

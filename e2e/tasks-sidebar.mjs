@@ -48,6 +48,7 @@ for (const id of Object.keys(names)) {
     { type: 'session', version: 3, id, cwd: project, timestamp, ...(relation && { parentSession: sessionFile(A) }) },
     ...(relation ? [{ type: 'custom', ...relation, id: '00000000', parentId: null, timestamp }] : []),
     ...(id === SIDE ? [{ type: 'custom_message', customType: 'pi-web:side-boundary', content: 'Fixture side boundary', display: false, id: '00000004', parentId: '00000000', timestamp }] : []),
+    ...(id === B ? [{ type: 'message', id: '00000002', parentId: null, timestamp, message: { role: 'user', content: 'Alternate branch' } }] : []),
     { type: 'message', id: '00000001', parentId: id === SIDE ? '00000004' : relation ? '00000000' : null, timestamp: id === SIDE ? '2026-08-23T00:00:01.000Z' : timestamp, message: { role: 'user', content: transcript(id) } },
     ...(id === A ? Array.from({ length: 24 }, (_, i) => ({
       type: 'message', id: (i + 2).toString(16).padStart(8, '0'), parentId: (i + 1).toString(16).padStart(8, '0'),
@@ -69,6 +70,7 @@ await writeFile(join(extensions, 'tasks-fixture.js'), `export default function (
   pi.on('session_start', (_event, ctx) => {
     const name = ${JSON.stringify(names)}[ctx.sessionManager.getSessionId()];
     if (name && name !== 'empty') publish(ctx, ['Task ' + name + ': snapshot']);
+    if (name === 'B') ctx.ui.setStatus('loop-to-done', '○ 自动续跑：已关闭');
     ctx.ui.setWidget('todo', ['Independent todo widget']);
     ctx.ui.setStatus('fixture', 'Independent fixture status');
   });
@@ -379,6 +381,22 @@ await withAcceptanceCleanup(async () => {
   const preview = panel.getByText('Independent file preview', { exact: true });
   await expect(preview).toBeVisible();
   await expect(pane).toBeHidden();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const desktopSettings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  const cacheMisses = desktopSettings.getByRole('switch', { name: 'Cache misses', exact: true });
+  await expect(cacheMisses).toHaveAttribute('aria-checked', 'false');
+  const beforeRemount = await chatInput.elementHandle();
+  await cacheMisses.click();
+  await expect(cacheMisses).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(() => beforeRemount.evaluate((el) => el.isConnected)).toBe(false);
+  await beforeRemount.dispose();
+  await page.keyboard.press('Escape');
+  await expect(desktopSettings).toBeHidden();
+  await expect(page).toHaveURL(`${origin}${route(A)}`);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(pane).toBeHidden();
+  await expect(preview).toBeVisible();
+  console.log('PASS: saving a notice remounts the same chat without losing right workspace priority');
   await toggle.click();
   await expect(pane).toBeVisible();
   await expect(preview, 'Tasks should replace, not sit beside, the existing viewer').toBeHidden();
@@ -505,6 +523,24 @@ await withAcceptanceCleanup(async () => {
   await page.goto(`${origin}${route(B)}`);
   await current(B);
   await shown(B, true);
+  await page.setViewportSize({ width: 481, height: 640 });
+  const wideToolbar = page.locator('[data-mobile-toolbar]');
+  const actions = wideToolbar.locator('[data-mobile-toolbar-action], [data-mobile-toolbar-stats], [data-mobile-toolbar-file]');
+  await expect(wideToolbar.getByRole('button', { name: 'Branches', exact: true })).toBeVisible();
+  await expect(wideToolbar.getByRole('button', { name: /^Auto-continue/ })).toBeVisible();
+  await expect(actions).toHaveCount(10);
+  const fixedTasks = await toggle.boundingBox();
+  assert.ok(Math.abs(fixedTasks.x + fixedTasks.width - 481) <= 1, 'Tasks is fully visible at the right edge');
+  for (const action of await actions.all()) {
+    await action.scrollIntoViewIfNeeded();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await action.tap({ trial: true });
+    assert.equal((await toggle.boundingBox()).x, fixedTasks.x, 'scrolling actions must not move Tasks');
+  }
+  assert.ok(await wideToolbar.evaluate((el) => el.scrollLeft > 0), 'the last action is reached by scrolling the toolbar');
+  await page.setViewportSize({ width: 320, height: 640 });
+  console.log('PASS: at 481px with Branches and Auto-continue, every toolbar control is reachable and Tasks stays fixed');
+
   const more = page.getByRole('button', { name: 'More controls', exact: true }).and(page.locator('[aria-controls="mobile-toolbar-actions"]'));
   const moreToolbar = page.getByRole('toolbar', { name: 'More controls' });
   await more.tap();

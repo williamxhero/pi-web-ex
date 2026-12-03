@@ -17,8 +17,14 @@ type KeyDownListener = (event: KeyboardEvent) => void;
  * keyCode 229 in Safari, which reports the composition's last key with it.
  * The input method keeps such a key.
  */
-function cancelsComposition(event: KeyboardEvent): boolean {
+export function cancelsComposition(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
+}
+
+/** A dialog can own Escape even while focus is still on a control behind it. */
+export function hasVisibleDialog(doc: Pick<Document, "querySelectorAll">): boolean {
+  return Array.from(doc.querySelectorAll('[role="dialog"], dialog[open]'))
+    .some((dialog) => dialog.getClientRects().length > 0);
 }
 
 /** The part of `document` these listeners use. */
