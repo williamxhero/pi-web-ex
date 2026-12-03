@@ -2637,7 +2637,14 @@ export function AppShell() {
       <div inert={rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
         {/* Top bar with sidebar toggle */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
-        <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(var(--top-bar-height) + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
+        <div style={{
+          display: "flex", alignItems: "center", position: "relative",
+          // Paint the mobile separator outside the row so it can't shorten the 44px scrollport.
+          borderBottom: isMobile ? undefined : "1px solid var(--border)",
+          boxShadow: isMobile ? "0 1px 0 var(--border)" : undefined,
+          height: "calc(var(--top-bar-height) + env(safe-area-inset-top))",
+          paddingTop: "env(safe-area-inset-top)",
+        }}>
           <button
             onClick={handleSidebarToggle}
              title={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}

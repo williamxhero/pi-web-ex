@@ -538,8 +538,20 @@ await withAcceptanceCleanup(async () => {
     assert.equal((await toggle.boundingBox()).x, fixedTasks.x, 'scrolling actions must not move Tasks');
   }
   assert.ok(await wideToolbar.evaluate((el) => el.scrollLeft > 0), 'the last action is reached by scrolling the toolbar');
+
+  const files = wideToolbar.locator('[data-mobile-toolbar-file]');
+  const rewindToolbar = () => wideToolbar.evaluate((el) => el.scrollTo({ left: 0, behavior: 'instant' }));
+  await rewindToolbar();
+  await wideToolbar.locator('[data-mobile-toolbar-stats]').evaluate((el) => el.focus({ preventScroll: true }));
+  await page.keyboard.press('Tab');
+  await expect(files).toBeFocused();
+  await expect(files).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Tab');
+  await expect(toggle).toBeFocused();
+  assert.equal((await toggle.boundingBox()).x, fixedTasks.x, 'keyboard reveal must not move Tasks');
+
+  console.log('PASS: at 481px with Branches and Auto-continue, every toolbar control is reachable and Tasks stays fixed, including keyboard reveal of Files');
   await page.setViewportSize({ width: 320, height: 640 });
-  console.log('PASS: at 481px with Branches and Auto-continue, every toolbar control is reachable and Tasks stays fixed');
 
   const more = page.getByRole('button', { name: 'More controls', exact: true }).and(page.locator('[aria-controls="mobile-toolbar-actions"]'));
   const moreToolbar = page.getByRole('toolbar', { name: 'More controls' });
@@ -567,6 +579,7 @@ await withAcceptanceCleanup(async () => {
     }, ime);
     await expect(pane).toBeVisible();
   }
+  console.log('PASS: composing and keyCode 229 Escape leave the Tasks drawer open and are not consumed');
   await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap();
   await page.getByRole('button', { name: 'Settings', exact: true }).tap();
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -604,8 +617,27 @@ await withAcceptanceCleanup(async () => {
   assert.ok(insetBox.x >= 12 && insetBox.x + insetBox.width <= 305 && insetBox.y >= 20 && insetBox.y + insetBox.height <= 641);
   const scrollBox = await pane.locator('pre').boundingBox();
   assert.ok(scrollBox.y + scrollBox.height <= 617, 'the scrolling task content leaves the bottom safe area free');
-  await cdp.detach();
   console.log('PASS: 320px direct toolbar entry, scrollable More, safe-area insets and keyboard/touch drawer dismissal');
+
+  // Run the swipe last so compositor touch inertia can't affect later taps.
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 0 } });
+  await page.setViewportSize({ width: 481, height: 640 });
+  await expect(actions).toHaveCount(10);
+  await rewindToolbar();
+  const scrollport = await wideToolbar.boundingBox();
+  const swipeStart = scrollport.x + scrollport.width * 0.75;
+  const swipeY = scrollport.y + scrollport.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: swipeStart, y: swipeY }] });
+  for (let step = 1; step <= 8; step += 1) {
+    const x = swipeStart - step * scrollport.width / 16;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: swipeY }] });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(files).toBeInViewport({ ratio: 1 });
+  await files.tap({ trial: true });
+  assert.equal((await toggle.boundingBox()).x, fixedTasks.x, 'touch scrolling must not move Tasks');
+  await cdp.detach();
+  console.log('PASS: at 481px a touch swipe fully reveals Files without moving Tasks');
 }, async () => {
   try { await page?.screenshot({ path: join(evidence, 'browser.png'), timeout: 5000 }); }
   catch (error) { serverLog.write(`Screenshot: ${error.message}\n`); }
