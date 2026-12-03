@@ -335,9 +335,18 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   useEffect(() => {
     onLoopToDoneChange?.(loopEnabled, sendToolbarCommand, loopPhase);
   }, [loopPhase, loopEnabled, onLoopToDoneChange, sendToolbarCommand]);
-  const tasksWidget = onTasksChange && extensionWidgets.find((widget) => widget.key === "tasks");
+  const showTasksInToolbar = Boolean(onTasksChange);
+  const { tasksWidget, footerWidgets } = useMemo(() => {
+    if (!showTasksInToolbar) return { tasksWidget: undefined, footerWidgets: extensionWidgets };
+    const isTasksWidget = (widget: ExtensionWidgetItem) => widget.key === "tasks";
+    const widget = extensionWidgets.find(isTasksWidget);
+    return {
+      tasksWidget: widget?.lines.some((line) => stripAnsi(line).trim()) ? widget : undefined,
+      footerWidgets: widget ? extensionWidgets.filter((item) => !isTasksWidget(item)) : extensionWidgets,
+    };
+  }, [extensionWidgets, showTasksInToolbar]);
   useEffect(() => {
-    onTasksChange?.(tasksWidget?.lines.some((line) => stripAnsi(line).trim()) ? tasksWidget : undefined);
+    onTasksChange?.(tasksWidget);
   }, [onTasksChange, tasksWidget]);
   // Only whether a reply is streaming and has content yet: the chunks themselves
   // re-render StreamingReply alone.
@@ -1412,7 +1421,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         <ExtensionStatusBar
           statuses={onLoopToDoneChange && loopEnabled !== undefined
             ? extensionStatuses.filter((item) => !isLoopToDoneStatus(item)) : extensionStatuses}
-          widgets={onTasksChange ? extensionWidgets.filter((widget) => widget.key !== "tasks") : extensionWidgets}
+          widgets={footerWidgets}
           onCommand={handleSend}
           commandsDisabled={sessionBusy}
         />

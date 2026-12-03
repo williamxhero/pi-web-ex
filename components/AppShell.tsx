@@ -275,7 +275,8 @@ export function AppShell() {
   const tasksSelection = `${sessionKey}:${selectedTasksId ?? ""}`;
   const [yieldedTasksSelection, setYieldedTasksSelection] = useState<string | null>(null);
   const yieldTasks = useCallback(() => setYieldedTasksSelection(tasksSelection), [tasksSelection]);
-  const tasksOpen = Boolean(tasks && tasksPreference === "open" && yieldedTasksSelection !== tasksSelection);
+  const openTasksWidget = tasksPreference === "open" && yieldedTasksSelection !== tasksSelection ? tasks : undefined;
+  const tasksOpen = openTasksWidget !== undefined;
   const tasksButtonRef = useRef<HTMLButtonElement>(null);
   const closeTasks = useCallback(() => {
     tasksChoice.set("closed");
@@ -1422,6 +1423,13 @@ export function AppShell() {
     }
   }, [hotSessions, invalidateWorkspaceRestore, router]);
 
+  const revealRightWorkspace = useCallback(() => {
+    yieldTasks();
+    setRightPanelOpen(true);
+    // On mobile the file panel is full-screen; close the sidebar so it shows.
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile, yieldTasks]);
+
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
@@ -1440,11 +1448,8 @@ export function AppShell() {
       tabId,
     }));
     setActiveFileTabId(tabId);
-    yieldTasks();
-    setRightPanelOpen(true);
-    // On mobile the file panel is full-screen; close the sidebar so it shows.
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile, yieldTasks]);
+    revealRightWorkspace();
+  }, [revealRightWorkspace]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
@@ -1455,10 +1460,8 @@ export function AppShell() {
     const tab = existing ?? newTerminalTab(cwd);
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
     setActiveFileTabId(tab.id);
-    yieldTasks();
-    setRightPanelOpen(true);
-    if (isMobile) setSidebarOpen(false);
-  }, [terminalTabs, isMobile, yieldTasks]);
+    revealRightWorkspace();
+  }, [terminalTabs, revealRightWorkspace]);
 
   // Subagent work opens in a right-panel tab instead of hijacking the main chat.
   const handleOpenSubagentTab = useCallback((sessionId: string, label: string, side?: boolean) => {
@@ -1466,10 +1469,8 @@ export function AppShell() {
       ? prev
       : [...prev, { sessionId, label, ...(side ? { side: true } : {}) }]);
     setActiveFileTabId(`agent:${sessionId}`);
-    yieldTasks();
-    setRightPanelOpen(true);
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile, yieldTasks]);
+    revealRightWorkspace();
+  }, [revealRightWorkspace]);
 
   // The agent switcher's side-panel button: opens a subagent's tab, or closes
   // it when the open panel already has it (the panel closes with its last tab).
@@ -3140,7 +3141,7 @@ export function AppShell() {
         </div>
       </div>
 
-      {tasksOpen && tasks && (
+      {openTasksWidget && (
         <section
           id="tasks-panel"
           className="tasks-panel"
@@ -3152,7 +3153,7 @@ export function AppShell() {
               {translate("chat.close")}
             </button>
           )}
-          <pre className="tasks-content" tabIndex={0}><AnsiText text={formatExtensionWidgetContent(tasks.lines)} /></pre>
+          <pre className="tasks-content" tabIndex={0}><AnsiText text={formatExtensionWidgetContent(openTasksWidget.lines)} /></pre>
         </section>
       )}
       <div
