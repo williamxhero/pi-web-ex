@@ -13,6 +13,8 @@ const jiti = createJiti(import.meta.url, {
 const { DELETE: deleteSession, GET: getSessionDetail, PATCH: renameSession } = await jiti.import("./[id]/route.ts");
 const { GET: getSessionList } = await jiti.import("./route.ts");
 const { GET: getRunningSessions } = await jiti.import("../agent/running/route.ts");
+const { POST: sendAgentCommand } = await jiti.import("../agent/[id]/route.ts");
+const { GET: getAgentEvents } = await jiti.import("../agent/[id]/events/route.ts");
 const { GET: getSessionState } = await jiti.import("./[id]/state/route.ts");
 const {
   cacheSessionPath,
@@ -77,7 +79,39 @@ test("list versions expose idle session creation, rename and deletion to other w
   assert.equal((await (await getRunningSessions()).json()).sessionListVersion, deleted.sessionListVersion);
 });
 
-test("the running poll identifies only live running sessions confirmed to auto-continue", async (t) => {
+test("session detail distinguishes an empty pin from a profile or side chat with no tools", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-tool-policy-"));
+  const ids = [];
+  t.after(async () => {
+    for (const id of ids) invalidateSessionPathCache(id);
+    await rm(dir, { recursive: true, force: true });
+  });
+  for (const variant of ["empty pin", "cleared pin", "profile with extensions", "profile without resources", "side chat", "side chat with empty pin"]) {
+    const manager = SessionManager.create(dir, dir);
+    const id = manager.getSessionId();
+    ids.push(id);
+    cacheSessionPath(id, manager.getSessionFile());
+    if (variant.startsWith("profile")) {
+      manager.appendCustomEntry("pi-web:subagent", {
+        version: 1, parentSessionId: "parent", parentSessionPath: join(dir, "parent.jsonl"), profile: "Review", description: "Check docs",
+        resourceSnapshot: { version: 1, tools: [], appendSystemPrompt: [], loadSkills: false, loadExtensions: variant === "profile with extensions" },
+      });
+    }
+    if (variant.startsWith("side chat")) {
+      manager.appendCustomEntry("pi-web:side", { version: 1, parentSessionId: "parent", createdAt: new Date(0).toISOString() });
+    }
+    if (variant.endsWith("pin")) manager.appendCustomEntry("pi-web:tool-selection", { version: 1, tools: [] });
+    if (variant === "cleared pin") manager.appendCustomEntry("pi-web:tool-selection", { version: 1, cleared: true });
+    manager.appendMessage({ role: "user", content: "Saved conversation", timestamp: 1 });
+    const response = await getSessionDetail(new Request(`http://localhost/api/sessions/${id}?tree=summary`), { params: Promise.resolve({ id }) });
+    assert.equal(response.status, 200, variant);
+    const detail = await response.json();
+    assert.deepEqual(detail.toolNames, variant === "cleared pin" || variant === "side chat" ? undefined : [], variant);
+    assert.equal(detail.chatOnly, ["empty pin", "profile without resources", "side chat with empty pin"].includes(variant), variant);
+  }
+});
+
+test("the running poll identifies live sessions confirmed to auto-continue even if only their child is running", async (t) => {
   const previousRegistry = globalThis.__piSessions;
   t.after(() => { globalThis.__piSessions = previousRegistry; });
   const status = (text) => [{ key: "loop-to-done", text }];
@@ -102,18 +136,67 @@ test("the running poll identifies only live running sessions confirmed to auto-c
     ["legacy", wrapper(enabled, { getExtensionStatuses: undefined })],
     ["chat-only", wrapper(enabled, { isChatOnly: () => true })],
     ["closing", wrapper(enabled, { isAlive: () => false })],
-    ["idle", wrapper(enabled, { isRunning: () => false })],
+    ["idle-root", wrapper(enabled, { isRunning: () => false })],
+    ["running-child", wrapper("○ 自动续跑：已关闭")],
   ]);
 
   const poll = async () => (await (await getRunningSessions()).json());
   const initial = await poll();
-  assert.deepEqual(initial.runningSessionIds, ["on", "off", "blocked", "completed", "unknown", "unreported", "legacy", "chat-only", "closing"]);
-  assert.deepEqual(initial.autoContinueSessionIds, ["on"]);
+  assert.deepEqual(initial.runningSessionIds, ["on", "off", "blocked", "completed", "unknown", "unreported", "legacy", "chat-only", "closing", "running-child"]);
+  assert.deepEqual(initial.autoContinueSessionIds, ["on", "idle-root"]);
 
   liveStatus = status("■ 自动续跑：手动停止");
   const stopped = await poll();
   assert.deepEqual(stopped.runningSessionIds, initial.runningSessionIds);
-  assert.deepEqual(stopped.autoContinueSessionIds, []);
+  assert.deepEqual(stopped.autoContinueSessionIds, ["idle-root"]);
+});
+
+test("a successful reload of a legacy wrapper reconnects only its streams to resnapshot removed statuses", async (t) => {
+  const previousRegistry = globalThis.__piSessions;
+  t.after(() => { globalThis.__piSessions = previousRegistry; });
+  const fixture = (id) => {
+    let statuses = [{ key: "loop-to-done", text: "● 自动续跑：已开启" }];
+    const url = `http://localhost/api/agent/${id}`;
+    const params = { params: Promise.resolve({ id }) };
+    const wrapper = {
+      isAlive: () => true,
+      isStreaming: false,
+      onEvent: () => () => {},
+      getExtensionStatuses: () => statuses,
+      send: async ({ type }) => {
+        assert.equal(type, "reload");
+        statuses = []; // Pre-hot-reload wrappers silently cleared their table.
+        return { success: true };
+      },
+    };
+    return {
+      wrapper,
+      async open() {
+        const response = await getAgentEvents(new Request(`${url}/events`), params);
+        const reader = response.body.getReader();
+        t.after(() => reader.cancel().catch(() => {}));
+        await reader.read(); // transport
+        const { value } = await reader.read();
+        return { reader, connected: JSON.parse(new TextDecoder().decode(value).slice(6)) };
+      },
+      reload: () => sendAgentCommand(new Request(url, { method: "POST", body: JSON.stringify({ type: "reload" }) }), params),
+    };
+  };
+  const legacy = fixture("legacy-reload"), other = fixture("other-reload");
+  globalThis.__piSessions = new Map([["legacy-reload", legacy.wrapper], ["other-reload", other.wrapper]]);
+  const first = await legacy.open();
+  const unrelated = await other.open();
+  assert.equal(first.connected.extensionStatuses.length, 1, "the old TS-private accessor was runtime-present");
+  assert.equal((await legacy.reload()).status, 200);
+  const outcome = await Promise.race([
+    first.reader.closed.then(() => "closed", (error) => error.message),
+    new Promise((resolve) => setImmediate(() => resolve("still open"))),
+  ]);
+  assert.match(outcome, /reload/i);
+  assert.deepEqual((await legacy.open()).connected.extensionStatuses, []);
+  assert.equal(unrelated.connected.extensionStatuses.length, 1);
+  // An errored unrelated stream would reject cancel().
+  await unrelated.reader.cancel();
 });
 
 test("the running poll carries the sidebar state revision and deleting a session forgets its pins", async (t) => {

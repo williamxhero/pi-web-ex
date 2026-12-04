@@ -547,14 +547,17 @@ test("renders the model built from a catalog with unique row keys", () => {
     moreShown: {},
     pinnedCollapsed: false,
   });
-  const html = render({ rows: model.rows });
+  const html = render({ rows: model.rows, autoContinueSessionIds: new Set(["a", "b"]) });
   const keys = renderedKeys(html);
   assert.equal(new Set(keys).size, keys.length);
   assert.deepEqual(keys, ["pinned-header", "session:pinned:b", "group:/work/app", "session:group:a", "footer-open"]);
   const familyRow = rowMarkup(html, "session:group:a");
   assert.match(familyRow, /is-selected/);
   assert.match(familyRow, /aria-label="Agent running…"/);
-  assert.match(rowMarkup(html, "session:pinned:b"), /<span class="session-tree-project">other<\/span>/);
+  assert.match(familyRow, /class="session-tree-meta is-running is-auto-continuing"/, "the idle root colors a spinner that exists because its child is running");
+  const idleRow = rowMarkup(html, "session:pinned:b");
+  assert.match(idleRow, /<span class="session-tree-project">other<\/span>/);
+  assert.doesNotMatch(idleRow, /sidebar-spin|is-auto-continuing/);
 });
 
 test("row titles fall back from the name to the first message to the id", () => {

@@ -103,7 +103,7 @@ function logBackpressure(
  * would be two disconnected registries. Symbol.for + globalThis shares one.
  */
 const CLOSER_REGISTRY: symbol = Symbol.for("pi-web.agentEventStreamClosers");
-type StreamCloser = (closeController: boolean | "error") => void;
+type StreamCloser = (closeController: boolean | "error", reason?: Error) => void;
 const activeStreamClosers: Set<StreamCloser> =
   ((globalThis as Record<symbol, Set<StreamCloser>>)[CLOSER_REGISTRY] ??= new Set<StreamCloser>());
 
@@ -131,6 +131,15 @@ const streamInfos: Map<StreamCloser, AgentEventStreamInfo> =
 export function closeAllAgentEventStreams(): void {
   for (const close of [...activeStreamClosers]) {
     try { close("error"); } catch { /* stream already closed */ }
+  }
+}
+
+/** Resnapshot after reloading a wrapper that cannot broadcast status removals. */
+export function reconnectAgentEventStreams(sessionId: string): void {
+  for (const [close, info] of streamInfos) {
+    if (info.sessionId === sessionId && info.connectedAt !== null) {
+      close("error", new Error("pi-web resnapshot after legacy wrapper reload"));
+    }
   }
 }
 
@@ -333,7 +342,9 @@ export function createAgentEventStream(
             type: "connected",
             sessionId,
             isStreaming: session.isStreaming,
-            extensionStatuses: session.getExtensionStatuses?.() ?? [],
+            // JSON omits this field on legacy wrappers, preserving the client's
+            // status-read fallback. A real empty table is still authoritative.
+            extensionStatuses: session.getExtensionStatuses?.(),
             // onEvent() has just replayed every request the session still holds,
             // so a reconnecting client can drop the ones closed while it was away.
             pendingExtensionUiIds: bufferedEvents

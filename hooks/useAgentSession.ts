@@ -29,7 +29,7 @@ import {
 } from "@/lib/session-view-cache";
 import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
-import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
+import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getPresetFromTools, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
 import { formatSessionSummary } from "@/lib/session-stats-format";
@@ -76,17 +76,25 @@ import {
   type ClientAssistantMessageEvent,
 } from "@/lib/streaming-message";
 
-export interface SessionData {
+type SessionToolPolicy = { toolNames?: string[]; chatOnly?: boolean };
+
+function isChatOnlySession(policy?: SessionToolPolicy | null): boolean {
+  // Older normal-session and disk-only responses have just the persisted pin.
+  return policy?.chatOnly ?? (policy?.toolNames?.length === 0);
+}
+
+export interface SessionData extends SessionToolPolicy {
   sessionId: string;
   filePath: string;
   totalActiveMs: number;
   tree: SessionTreeNode[];
   leafId: string | null;
-  toolNames?: string[];
   /** Opaque freshness token for the session view cache (summary tree reads). */
   snapshotRevision?: string | null;
   diskRevision?: string | null;
   hasBranches?: boolean;
+  /** Saved conversation outside the bounded transcript (the disk preview has no usage stats). */
+  hasConversation?: boolean;
   preservesLeaf?: boolean;
   requestedLeafExists?: boolean;
   /** "summary" when `tree` carries the body-free navigation format. */
@@ -479,7 +487,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     leafId: initialSnapshot.leafId,
     context: initialSnapshot,
     hasBranches: initialSnapshot.hasBranches,
+    hasConversation: initialSnapshot.hasConversation,
     toolNames: initialSnapshot.toolNames,
+    chatOnly: initialSnapshot.chatOnly,
     stats: initialSnapshot.stats as SessionData["stats"],
   } : null);
   const [loading, setLoading] = useState(!isNew && !initialSnapshot);
@@ -601,10 +611,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   const endedSessionRef = useRef<string | null>(null);
   const sessionPropIdRef = useRef<string | null>(session?.id ?? null);
-  // False while the session carries no tool selection of its own, so its loadout
-  // follows settings.json defaultTools and the picker must say so rather than
-  // labelling it with whichever preset the resolved tools happen to match.
-  const sessionToolsPinnedRef = useRef(initialSnapshot?.toolNames !== undefined);
+  // The saved resource policy is independent of the picker's live tool display.
+  const toolPolicyRef = useRef<SessionToolPolicy>(initialSnapshot ?? {});
+  const [chatOnly, setChatOnly] = useState(() => isChatOnlySession(initialSnapshot));
+  const toolChangeGeneration = useRef(0);
+  const toolChangePending = useRef(false);
   const agentRunningRef = useRef(false);
   const sdkAgentActiveRef = useRef(false);
   const rpcPromptPendingRef = useRef(false);
@@ -736,6 +747,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }
 
   const setToolPresetState = opts.setToolPreset ?? setToolPreset;
+  const applyToolPolicy = useCallback((policy: SessionToolPolicy) => {
+    toolPolicyRef.current = { toolNames: policy.toolNames, chatOnly: policy.chatOnly };
+    setChatOnly(isChatOnlySession(policy));
+    setToolPresetState(policy.toolNames === undefined ? CONFIGURED_TOOL_PRESET : getPresetFromToolNames(policy.toolNames));
+  }, [setToolPresetState]);
 
   useLayoutEffect(() => {
     if (isNew && !sessionIdRef.current) setToolPresetState(getPreferredToolPreset());
@@ -962,6 +978,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
     const presentation = presentationRef.current.generation;
+    let toolGeneration = toolChangeGeneration.current;
     const flightKey = options?.force ? `force:${sid}` : options?.afterAttach ? `attach:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
     const inflight = options?.force || options?.afterAttach ? undefined : loadFlightsRef.current.get(flightKey);
     if (inflight?.runId === runId && inflight.version === liveTranscriptVersionRef.current
@@ -1008,7 +1025,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (preservedLeaf) params.set("preserveLeaf", preservedLeaf);
       const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, { signal: catchUp?.controller.signal });
       if (!current()) return null;
-      if (sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1") {
+      const rebuilt = sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1";
+      if (rebuilt) {
+        if (toolGeneration === toolChangeGeneration.current) toolGeneration = ++toolChangeGeneration.current;
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
@@ -1047,7 +1066,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         d.totalActiveMs = 0;
         d.snapshotRevision = d.diskRevision;
       }
-      if (d.wrapperRebuilt) {
+      if (d.wrapperRebuilt && !rebuilt && toolGeneration === toolChangeGeneration.current) {
+        toolGeneration = ++toolChangeGeneration.current;
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
@@ -1136,6 +1156,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
       const persistedMessages = revisionUnchanged ? messagesRef.current : history.messages;
+      // A slow history read still has useful messages, but not the policy
+      // that preceded a successful tool change or wrapper reconstruction.
+      if (toolGeneration !== toolChangeGeneration.current) Object.assign(d, toolPolicyRef.current);
+      else applyToolPolicy(d);
       setData(revisionUnchanged
         ? {
             ...d,
@@ -1163,10 +1187,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setHasEarlierMessages(history.hasMore);
         setEarlierTurnCount(history.turnsBefore ?? 0);
       }
-      // Tool-preset state is independent of the view cache: it must be applied
-      // on every read, cached window or not (#700).
-      sessionToolsPinnedRef.current = d.toolNames !== undefined;
-      setToolPresetState(d.toolNames !== undefined ? getPresetFromToolNames(d.toolNames) : CONFIGURED_TOOL_PRESET);
       setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
       setCurrentThinkingOverride(null);
       setError(null);
@@ -1178,7 +1198,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           diskRevision: d.diskRevision ?? undefined,
           historyView: presentationRef.current.explicitLeaf ? "branch" as const : presentationRef.current.paged ? "paged" as const : undefined,
           hasBranches: d.hasBranches,
+          hasConversation: d.hasConversation,
           toolNames: d.toolNames,
+          chatOnly: d.chatOnly,
           messages: d.context.messages,
           entryIds: d.context.entryIds ?? [],
           leafId: d.leafId,
@@ -1219,7 +1241,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (loadFlightsRef.current.get(flightKey)?.promise === flight) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
-  }, [cancelLiveHistorySync, loadSelectedState, setToolPresetState, updateLiveBranchMismatch]);
+  }, [applyToolPolicy, cancelLiveHistorySync, loadSelectedState, updateLiveBranchMismatch]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const cacheEpoch = sessionViewCacheEpoch();
@@ -1302,13 +1324,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [cancelLiveHistorySync, updateLiveBranchMismatch]);
 
   const loadTools = useCallback(async (sid: string) => {
+    const generation = toolChangeGeneration.current;
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
-      if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid) return null;
-      const { getPresetFromTools } = await import("@/lib/tool-presets");
+      if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid
+        || generation !== toolChangeGeneration.current) return null;
+      const policy = toolPolicyRef.current;
       const livePreset = getPresetFromTools(tools);
-      if (!sessionToolsPinnedRef.current) setToolPresetState(CONFIGURED_TOOL_PRESET);
-      else if (livePreset !== "none") setToolPresetState(livePreset); // Only an explicit empty pin means Chat only.
+      if (policy.toolNames === undefined) setToolPresetState(CONFIGURED_TOOL_PRESET);
+      else if (!isChatOnlySession(policy) && livePreset !== "none") setToolPresetState(livePreset);
       onSystemToolsChange?.(tools);
       return tools;
     } catch (e) {
@@ -1375,7 +1399,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // Undefined means the user never overrode the loadout: omit the field entirely
       // so pi resolves settings.json defaultTools instead of being pinned to ours (#700).
       const toolNames = getToolNamesForPreset(toolPreset);
-      sessionToolsPinnedRef.current = toolNames !== undefined;
       const res = await fetch("/api/agent/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1404,6 +1427,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       };
       const realId = result.sessionId;
       sessionIdRef.current = realId;
+      applyToolPolicy({ toolNames });
       applyNewSessionStartState(result, selectedModel, selectedThinkingLevel);
       return realId;
     })();
@@ -1414,7 +1438,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [applyNewSessionStartState, isNew, newSessionCwd, toolPreset]);
+  }, [applyNewSessionStartState, applyToolPolicy, isNew, newSessionCwd, toolPreset]);
 
   // Opening the System or Tools panel may initialize an otherwise dormant
   // session. This is deliberately a non-prompt command: it creates no message
@@ -3580,22 +3604,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleToolPresetChange = useCallback(async (preset: ToolPreset) => {
     const toolNames = getToolNamesForPreset(preset);
-    setPreferredToolPreset(preset);
-    setToolPresetState(preset);
-    const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-    if (!sid) {
-      sessionToolsPinnedRef.current = toolNames !== undefined;
-      return;
-    }
+    if (toolChangePending.current) return;
+    toolChangePending.current = true;
+    let activeSessionId: string;
+    let generation: number;
     try {
-      // Omitting toolNames retracts the session's pin so it follows the configured
-      // defaults again; the server rebuilds the session to resolve them.
+      const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
+      if (!sid) {
+        setPreferredToolPreset(preset);
+        setToolPresetState(preset);
+        return;
+      }
+      // Omitting toolNames retracts the pin. Only a successful change can
+      // commit the new policy; a reconstructed wrapper may reuse the same id.
       const result = await sendAgentCommand<{ sessionId?: string; recreated?: boolean }>(sid, {
         type: "set_tools",
         ...(toolNames !== undefined ? { toolNames } : {}),
       });
-      sessionToolsPinnedRef.current = toolNames !== undefined;
-      const activeSessionId = result?.sessionId ?? sid;
+      deleteSessionViewSnapshot(sid);
+      if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
+      generation = ++toolChangeGeneration.current;
+      const policy = { toolNames, chatOnly: isChatOnlySession({ toolNames }) };
+      applyToolPolicy(policy);
+      setPreferredToolPreset(preset);
+      setData((previous) => previous?.sessionId === sid ? { ...previous, ...policy } : previous);
+      activeSessionId = result?.sessionId ?? sid;
       if (activeSessionId !== sid || result?.recreated) {
         extensionStatusSync.current = { connection: null, appliedRead: contextUsageRequestIdRef.current, changed: new Map() };
         setExtensionStatuses([]);
@@ -3611,25 +3644,34 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           maintainEventsConnected(activeSessionId);
         }
       }
-      clearSlashCommands();
-      setExtensionWidgets([]);
-      if (projectTasks) setTasksWidget(undefined);
-      const tasksVersion = ++tasksEventVersion.current;
-      const usageRequestId = ++contextUsageRequestIdRef.current;
+    } catch (e) {
+      console.error("Failed to set tools:", e);
+      return;
+    } finally {
+      toolChangePending.current = false;
+    }
+    // Hydration may wait for extension startup; it need not lock the picker.
+    clearSlashCommands();
+    setExtensionWidgets([]);
+    if (projectTasks) setTasksWidget(undefined);
+    const tasksVersion = ++tasksEventVersion.current;
+    const usageRequestId = ++contextUsageRequestIdRef.current;
+    try {
       const [state] = await Promise.all([
         sendAgentCommand<AgentStateResponse>(activeSessionId, { type: "get_state" }),
         loadTools(activeSessionId),
       ]);
-      if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId) {
+      if (sessionHookMountedRef.current && sessionIdRef.current === activeSessionId
+        && generation === toolChangeGeneration.current) {
         setSystemPrompt(state.systemPrompt ?? "");
         applyLegacyStatusRead(state.extensionStatuses, usageRequestId);
         applyTasksSnapshot(state, activeSessionId, tasksVersion, usageRequestId);
         syncLiveModel(state);
       }
     } catch (e) {
-      console.error("Failed to set tools:", e);
+      console.error("Failed to refresh state after changing tools:", e);
     }
-  }, [applyLegacyStatusRead, applyTasksSnapshot, cancelEventStreamGrace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, projectTasks, setToolPresetState, syncLiveModel]);
+  }, [applyLegacyStatusRead, applyTasksSnapshot, applyToolPolicy, cancelEventStreamGrace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, projectTasks, setToolPresetState, syncLiveModel]);
 
   const scrollToMessage = useCallback((element: HTMLElement, viewportOffset = 16) => {
     const container = scrollContainerRef.current;
@@ -3826,7 +3868,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setSessionViewSnapshot({
             sessionId: sid,
             revision: currentData.snapshotRevision,
+            hasConversation: currentData.hasConversation,
             toolNames: currentData.toolNames,
+            chatOnly: currentData.chatOnly,
             messages: messagesRef.current,
             entryIds: entryIdsRef.current,
             leafId: activeLeafIdRef.current,
@@ -4060,7 +4104,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
-    agentRunning, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,

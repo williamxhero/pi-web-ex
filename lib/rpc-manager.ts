@@ -70,7 +70,7 @@ import { SIDE_BOUNDARY_MESSAGE_TYPE, SIDE_SESSION_NAME, sideChatNameFrom } from 
 import { blocksDirectSubagentMessage, createSubagentController, getLiveSubagentStatus, getUnsavedSubagentResult, hasUnsettledSubagentRun } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { resolveShellTools } from "./powershell-settings";
-import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
+import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt, isChatOnlyToolPolicy, loadsExtraSessionResources } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
@@ -2388,7 +2388,7 @@ export class AgentSessionWrapper {
     } as ExtensionUiRequest as AgentEvent);
   }
 
-  private clearExtensionStatusesForReload(): void {
+  clearExtensionStatusesForReload(): void {
     // A removed extension will not publish again on session_start. Clear its
     // old keys in the stream too, now that follow-up state reads don't replace them.
     for (const key of [...this.extensionStatuses.keys()]) this.setExtensionStatus(key, undefined);
@@ -3537,7 +3537,8 @@ export function getRunningRpcSessionIds(): string[] {
 }
 
 export function getAutoContinueRpcSessionIds(): string[] {
-  return collectRpcSessionIds((session) => Boolean(session.isRunning() && session.isAlive?.() && !session.isChatOnly?.())
+  // A root's row can already be spinning for one of its children.
+  return collectRpcSessionIds((session) => Boolean(session.isAlive?.() && !session.isChatOnly?.())
     && getLoopToDoneState(session.getExtensionStatuses?.() ?? []) === true);
 }
 
@@ -3746,10 +3747,8 @@ export async function startRpcSession(
   if (!subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
     appendSessionToolSelection(sessionManager, requestedToolNames);
   }
-  const subagentLoadsResources = Boolean(
-    subagentResources?.loadExtensions || subagentResources?.loadSkills || subagentResources?.codemode || subagentResources?.mcp,
-  );
-  const chatOnly = pinnedToolNames?.length === 0 && !subagentLoadsResources;
+  const subagentLoadsResources = loadsExtraSessionResources(subagentResources);
+  const chatOnly = isChatOnlyToolPolicy(pinnedToolNames, subagentResources);
   // A side chat (ADR 0007) starts as a normal session, or as Chat only, with fewer tools.
   const isSideChat = hasSideMetadata(sessionEntries);
   if (isSideChat && !readSideRelation(sessionEntries)) throw new Error("Invalid side chat metadata");

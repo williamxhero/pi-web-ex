@@ -24,7 +24,9 @@ export interface SessionViewSnapshot {
 	/** A user-chosen branch or a bounded base page for restoring older history. */
 	historyView?: "branch" | "paged";
 	hasBranches?: boolean;
+	hasConversation?: boolean;
 	toolNames?: string[];
+	chatOnly?: boolean;
 	messages: AgentMessage[];
 	entryIds: string[];
 	earlierPrompt?: SessionContext["earlierPrompt"];

@@ -23,6 +23,7 @@ import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
 import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
+import { isChatOnlyToolPolicy } from "@/lib/chat-only";
 import { deleteSessions } from "@/lib/session-delete";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 
@@ -141,8 +142,9 @@ export async function GET(
       ? getUnsavedSubagentResult(header.id) ?? readSubagentRun(entries as never, header.id, filePath)
       : null;
     const side = !subagent && header ? readSideRelation(entries as never) : null;
-    const toolNames = readSubagentSessionResources(entries as never)?.tools
-      ?? readSessionToolSelection(entries as never);
+    const subagentResources = readSubagentSessionResources(entries as never);
+    const toolNames = subagentResources?.tools ?? readSessionToolSelection(entries as never);
+    const chatOnly = isChatOnlyToolPolicy(toolNames, subagentResources);
     const info = header ? (await attachSessionProjectInfo([{
       path: filePath,
       id: header.id,
@@ -189,6 +191,7 @@ export async function GET(
       ...(preserveLeaf ? { preservesLeaf } : {}),
       ...(requestedLeafExists !== undefined ? { requestedLeafExists } : {}),
       ...(toolNames !== undefined ? { toolNames } : {}),
+      chatOnly,
       ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
     }, { headers: NO_STORE });
     return perf?.attach(response) ?? response;

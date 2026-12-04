@@ -11,6 +11,8 @@ const { GET: getContext } = await jiti.import("./[id]/context/route.ts");
 const { GET: getDetail } = await jiti.import("./[id]/route.ts");
 const { cacheSessionPath, invalidateSessionPathCache } = await jiti.import("../../../lib/session-reader.ts");
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
+const { createHotSessionScheduler } = await jiti.import("../../../lib/session-hot-scheduler.ts");
+const { clearSessionViewCache, getSessionViewSnapshot } = await jiti.import("../../../lib/session-view-cache.ts");
 
 async function fixture(t, hooks = {}) {
   const dir = await mkdtemp(join(process.env.PI_TICKET_FIXTURES ?? tmpdir(), "hot-session-"));
@@ -58,6 +60,49 @@ test("the stable latest page reads a settled external append even with a stale w
   const revisions = await (await probe([id])).json();
   assert.deepEqual(revisions, { revisions: { [id]: data.diskRevision } });
   assert.equal(typeof data.diskRevision, "string");
+});
+
+test("summary and warm cache retain assistant-only conversation outside the latest page", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "hot-assistant-history-"));
+  const manager = SessionManager.create(dir, dir);
+  const id = manager.getSessionId();
+  cacheSessionPath(id, manager.getSessionFile());
+  t.after(async () => {
+    clearSessionViewCache();
+    invalidateSessionPathCache(id);
+    await rm(dir, { recursive: true, force: true });
+  });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Saved reply" }], timestamp: 1 });
+  const replyId = manager.getLeafId();
+  for (let i = 0; i < 55; i++) manager.appendCompaction(`Checkpoint ${i}`, replyId, 100);
+  const params = { params: Promise.resolve({ id }) };
+  const url = `http://localhost/api/sessions/${id}`;
+  const detail = await (await getDetail(new Request(`${url}?tree=summary`), params)).json();
+  assert.equal(detail.treeFormat, "summary");
+  assert.equal(detail.stats.userMessages, 0);
+  assert.equal(detail.stats.assistantMessages, 1);
+  assert.equal(detail.context.hasMore, true);
+  assert.ok(detail.context.messages.every(({ role }) => role === "custom"));
+
+  const hot = createHotSessionScheduler();
+  const latestPath = `/api/sessions/${id}/context?snapshot=latest`;
+  const response = await getContext(new Request(`http://localhost${latestPath}`), params);
+  assert.equal(response.status, 200);
+  const page = await response.json();
+  assert.ok(page.context.messages.length > 0);
+  assert.ok(page.context.messages.every(({ role }) => role === "custom"));
+
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path === "/api/sessions/revisions") return Response.json({ revisions: { [id]: page.diskRevision } });
+    assert.equal(path, latestPath);
+    return Response.json(page);
+  });
+  hot.claim(id, true);
+  hot.claim("another-session", true);
+  await hot.tick();
+  await new Promise(setImmediate);
+  assert.equal(page.hasConversation, true);
+  assert.equal(getSessionViewSnapshot(id)?.hasConversation, true);
 });
 
 test("an incomplete write is not published or repaired; a later stable page binds to its own revision", async (t) => {

@@ -3,6 +3,16 @@ export interface ContextFileContent {
   content: string;
 }
 
+type ExtraSessionResources = { loadExtensions: boolean; loadSkills: boolean; codemode?: boolean; mcp?: boolean };
+
+export function loadsExtraSessionResources(resources?: ExtraSessionResources | null): boolean {
+  return Boolean(resources?.loadExtensions || resources?.loadSkills || resources?.codemode || resources?.mcp);
+}
+
+export function isChatOnlyToolPolicy(toolNames?: readonly string[], resources?: ExtraSessionResources | null): boolean {
+  return toolNames?.length === 0 && !loadsExtraSessionResources(resources);
+}
+
 export const CHAT_ONLY_RESOURCE_LOADER_OPTIONS = {
   noExtensions: true,
   noSkills: true,

@@ -93,6 +93,9 @@ async function readStableSnapshot(id: string, preserveLeaf?: string, expectedRev
           tail: HOT_SESSION_TAIL, deferThinking: true, deferToolResultImages: true, omitInlineImages: true, sessionId: id,
         }), notices);
         const toolNames = readSessionToolSelection(entries);
+        // Same saved user/assistant criterion as the full detail's stats, not the bounded page.
+        const hasConversation = entries.some((entry) => entry.type === "message"
+          && (entry.message.role === "user" || entry.message.role === "assistant"));
         const hasBranches = new Set(entries.map((entry) => entry.parentId)).size < entries.length;
         let preservesLeaf: boolean | undefined;
         if (preserveLeaf) {
@@ -102,7 +105,7 @@ async function readStableSnapshot(id: string, preserveLeaf?: string, expectedRev
             if (leaf === preserveLeaf) { preservesLeaf = true; break; }
           }
         }
-        const body = JSON.stringify({ sessionId: id, diskRevision: fp, leafId, hasBranches, preservesLeaf, requestedLeafExists: preserveLeaf ? seen.has(preserveLeaf) : undefined, context, toolNames } satisfies LatestSessionPage);
+        const body = JSON.stringify({ sessionId: id, diskRevision: fp, leafId, hasBranches, preservesLeaf, requestedLeafExists: preserveLeaf ? seen.has(preserveLeaf) : undefined, context, toolNames, hasConversation } satisfies LatestSessionPage);
         if (!await stillStable()) continue;
         if (Buffer.byteLength(body) > MAX_HOT_SESSION_BYTES) return refusal(413, "Latest window too large to prewarm");
         return { kind: "page", body };

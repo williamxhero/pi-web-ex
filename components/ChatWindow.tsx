@@ -302,7 +302,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
   const {
     data, loading, error, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -333,10 +333,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   });
   // Use saved history or a live prompt with a committed entry id, never a
   // draft, optimistic bubble, or system/tool-only history.
-  const hasConversation = liveUserEntryIds.size > 0 || (data?.stats
+  const hasConversation = liveUserEntryIds.size > 0 || (data?.hasConversation ?? (data?.stats
     ? data.stats.userMessages > 0 || data.stats.assistantMessages > 0
-    : Boolean(data?.context.earlierPrompt || data?.context.messages.some(({ role }) => role === "user" || role === "assistant")));
-  const { enabled: loopEnabled, phase: loopPhase } = loopToolbarState(extensionStatuses, !loading && !error && hasConversation, toolPreset === "none");
+    : Boolean(data?.context.earlierPrompt || data?.context.messages.some(({ role }) => role === "user" || role === "assistant"))));
+  const { enabled: loopEnabled, phase: loopPhase } = loopToolbarState(extensionStatuses, !loading && !error && hasConversation, chatOnly);
   useLayoutEffect(() => {
     onLoopToDoneChange?.(loopEnabled, sendToolbarCommand, loopPhase);
   }, [loopPhase, loopEnabled, onLoopToDoneChange, sendToolbarCommand]);
