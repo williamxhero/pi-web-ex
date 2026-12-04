@@ -301,6 +301,45 @@ await withAcceptanceCleanup(async () => {
   await assertLoop(page, true, 'Checking the next step');
   console.log('PASS: hidden page releases its stream and the reconnect snapshot picks up a missed change');
 
+  // Leave the observing tab selected while another client crosses the pin
+  // boundary twice. No visibility change or transcript reload rescues it.
+  const opens = await page.evaluate(() => window.loopProof.opens);
+  await command(main, { type: 'set_tools', toolNames: [] });
+  await page.clock.runFor(2_000);
+  await expect.poll(() => page.evaluate(() => window.loopProof.opens)).toBeGreaterThan(opens);
+  await expect(loop(page)).toHaveCount(0);
+  await expect(saved(page, main)).toBeVisible();
+  await command(main, { type: 'set_tools' });
+  await page.clock.runFor(2_000);
+  await assertLoop(page, true, 'Checking the next step');
+  console.log('PASS: an idle observing tab follows both same-ID Chat-only pin crossings');
+
+  const fork = await fetch(`${origin}/api/sessions/${main}/fork`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ side: true }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const { sessionId: side } = await fork.json();
+  assert.ok(fork.ok && side, 'created a real side chat without its own prompt');
+  const sideDetail = await (await fetch(`${origin}/api/sessions/${side}`, { signal: AbortSignal.timeout(20_000) })).json();
+  assert.equal(sideDetail.stats.userMessages, 0);
+  assert.equal(sideDetail.stats.assistantMessages, 0);
+  const sideCold = Promise.withResolvers();
+  await page.route(`**/api/agent/${side}/events?holder=*`, async (route) => {
+    await sideCold.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.goto(selected(side));
+    await expect(saved(page, main)).toBeVisible();
+    await assertLoop(page, false, 'Auto-continue: off');
+  } finally {
+    sideCold.resolve();
+  }
+  await assertLoop(page, true, 'Checking the next step');
+  await page.goto(selected(main));
+  await assertLoop(page, true, 'Checking the next step');
+  console.log('PASS: a cold side chat shows auto-continue from inherited visible history without counting it as usage');
+
   // Exercise the mobile toolbar and an actual saved Chat-only pin.
   await page.setViewportSize({ width: 390, height: 844 });
   const more = page.locator('[aria-controls="mobile-toolbar-actions"]');

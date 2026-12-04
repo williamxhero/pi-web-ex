@@ -3,6 +3,8 @@ export interface ContextFileContent {
   content: string;
 }
 
+export type SessionToolPolicy = { toolNames?: string[]; chatOnly?: boolean };
+
 type ExtraSessionResources = { loadExtensions: boolean; loadSkills: boolean; codemode?: boolean; mcp?: boolean };
 
 export function loadsExtraSessionResources(resources?: ExtraSessionResources | null): boolean {

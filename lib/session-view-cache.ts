@@ -13,6 +13,7 @@
 
 import { getTurnAnchors, isHiddenCustomMessage } from "./message-display";
 import type { AgentMessage, SessionContext } from "./types";
+import type { SessionToolPolicy } from "./chat-only";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
 export interface SessionViewSnapshot {
@@ -231,6 +232,16 @@ export function setSessionScrollHistoryView(sessionId: string, paged: boolean): 
 	} else {
 		setSessionViewSnapshot({ ...entry.view, historyView: paged ? "paged" : undefined });
 	}
+}
+
+/** A pin applies to both cached views, without replacing the reader's history. */
+export function updateSessionViewToolPolicy(sessionId: string, policy: SessionToolPolicy): void {
+	const entry = cache().get(sessionId);
+	if (!entry) return;
+	storeEntry(sessionId, {
+		view: { ...entry.view, ...policy },
+		latest: entry.latest && { ...entry.latest, ...policy },
+	});
 }
 
 export function deleteSessionViewSnapshot(sessionId: string): void {

@@ -93,7 +93,7 @@ async function readStableSnapshot(id: string, preserveLeaf?: string, expectedRev
           tail: HOT_SESSION_TAIL, deferThinking: true, deferToolResultImages: true, omitInlineImages: true, sessionId: id,
         }), notices);
         const toolNames = readSessionToolSelection(entries);
-        // Same saved user/assistant criterion as the full detail's stats, not the bounded page.
+        // Same saved user/assistant criterion as full detail, not the bounded page.
         const hasConversation = entries.some((entry) => entry.type === "message"
           && (entry.message.role === "user" || entry.message.role === "assistant"));
         const hasBranches = new Set(entries.map((entry) => entry.parentId)).size < entries.length;

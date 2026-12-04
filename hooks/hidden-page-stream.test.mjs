@@ -16,6 +16,8 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: 
 const { renderHook } = await import(pathToFileURL(shimPath).href);
 const { peekPageId, useAgentSession } = await jiti.import("./useAgentSession.ts");
 const { HIDDEN_PAGE_GRACE_MS } = await jiti.import("./usePageHidden.ts");
+const { loopToolbarState } = await jiti.import("../lib/loop-to-done-toolbar.ts");
+const { setSessionViewSnapshot, getSessionViewSnapshot, deleteSessionViewSnapshot } = await jiti.import("../lib/session-view-cache.ts");
 // useAgentSession's SESSION_LEASE_RENEW_INTERVAL_MS.
 const SESSION_LEASE_RENEW_MS = 30_000;
 const {
@@ -67,7 +69,7 @@ async function setup() {
     requests.push(url);
     if (url.startsWith("/api/models")) return json({ models: {}, modelList: [] });
     if (url.startsWith("/api/sessions/s1?")) {
-      return json({ sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
+      return server.detailRead ?? json(server.detail ?? { sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
     }
     if (url === "/api/sessions/s1/state") return json({ running: true, state: server.state });
     if (url === "/api/agent/s1/lease") {
@@ -173,6 +175,76 @@ test("status snapshots repair a released page and a late usage reply cannot over
   } finally {
     delayed.resolve(json({}));
     await teardown(state);
+  }
+});
+
+function savedBranch() {
+  const messages = [{ role: "user", content: "Saved branch conversation", timestamp: 1 }];
+  setSessionViewSnapshot({ sessionId: "s1", revision: "branch", leafId: "branch", historyView: "branch",
+    messages, entryIds: ["branch"], loadedEntryIds: ["branch"], oldestEntryId: "branch", hasMore: false,
+    toolNames: ["read"], turnsBefore: 0, thinkingLevel: "off", model: null });
+  return { sessionId: "s1", tree: [], leafId: "default", preservesLeaf: false,
+    context: { messages: [{ role: "user", content: "Default conversation", timestamp: 2 }],
+      entryIds: ["default"], oldestEntryId: "default", hasMore: false } };
+}
+
+function branchToolbar({ hook }) {
+  assert.deepEqual(hook.result.entryIds, ["branch"], "the observer stays on its chosen branch");
+  return loopToolbarState(hook.result.extensionStatuses, hook.result.hasConversation, hook.result.chatOnly).enabled;
+}
+
+test("an idle observer follows both remote Chat-only pin crossings on reconnect", async () => {
+  const detail = savedBranch();
+  const state = await setup();
+  const delayed = Promise.withResolvers();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  try {
+    await connectIdle(state, { extensionStatuses: [on] });
+    assert.equal(branchToolbar(state), true);
+
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    assert.equal(state.open().length, 0);
+    state.server.detailRead = delayed.promise;
+    setVisibility("visible");
+    await connectIdle(state, { extensionStatuses: [], toolPolicy: { toolNames: [], chatOnly: true } });
+    assert.equal(branchToolbar(state), undefined, "Chat only hides the button without waiting for history");
+    delayed.resolve(json({ ...detail, toolNames: ["read"], chatOnly: false }));
+    await settle();
+    state.hook.flush();
+    assert.equal(branchToolbar(state), undefined, "a late old detail cannot bring it back");
+    assert.equal(getSessionViewSnapshot("s1").chatOnly, true, "a warm reopen retains the new policy");
+
+    // In-place EventSource replacement (e.g. the other tab cleared the pin)
+    // does not read the transcript on an idle `connected`.
+    state.open()[0].onerror();
+    await state.tick(1_000);
+    assert.equal(state.open().length, 1);
+    await connectIdle(state, { extensionStatuses: [on], toolPolicy: { chatOnly: false } });
+    assert.equal(branchToolbar(state), true, "clearing the pin brings the button back, using the new status snapshot");
+    assert.equal(getSessionViewSnapshot("s1").chatOnly, false);
+  } finally {
+    delayed.resolve(json({}));
+    await teardown(state);
+    deleteSessionViewSnapshot("s1");
+  }
+});
+
+test("a fresh detail can update Chat only without replacing the preserved branch", async () => {
+  const detail = savedBranch();
+  const state = await setup();
+  try {
+    await connectIdle(state, { extensionStatuses: [] });
+    assert.equal(branchToolbar(state), false);
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    state.server.detail = { ...detail, chatOnly: true, toolNames: [] };
+    setVisibility("visible");
+    await connectIdle(state, { extensionStatuses: [] });
+    assert.equal(branchToolbar(state), undefined);
+  } finally {
+    await teardown(state);
+    deleteSessionViewSnapshot("s1");
   }
 });
 

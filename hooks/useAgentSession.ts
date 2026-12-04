@@ -26,7 +26,9 @@ import {
   sessionViewCacheEpoch,
   setSessionViewSnapshot,
   snapshotCoversLoadedEntries,
+  updateSessionViewToolPolicy,
 } from "@/lib/session-view-cache";
+import type { SessionToolPolicy } from "@/lib/chat-only";
 import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
 import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getPresetFromTools, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
@@ -76,8 +78,6 @@ import {
   type ClientAssistantMessageEvent,
 } from "@/lib/streaming-message";
 
-type SessionToolPolicy = { toolNames?: string[]; chatOnly?: boolean };
-
 function isChatOnlySession(policy?: SessionToolPolicy | null): boolean {
   // Older normal-session and disk-only responses have just the persisted pin.
   return policy?.chatOnly ?? (policy?.toolNames?.length === 0);
@@ -93,7 +93,7 @@ export interface SessionData extends SessionToolPolicy {
   snapshotRevision?: string | null;
   diskRevision?: string | null;
   hasBranches?: boolean;
-  /** Saved conversation outside the bounded transcript (the disk preview has no usage stats). */
+  /** Saved user/assistant history, including inherited side-chat turns outside this page. */
   hasConversation?: boolean;
   preservesLeaf?: boolean;
   requestedLeafExists?: boolean;
@@ -612,7 +612,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const endedSessionRef = useRef<string | null>(null);
   const sessionPropIdRef = useRef<string | null>(session?.id ?? null);
   // The saved resource policy is independent of the picker's live tool display.
-  const toolPolicyRef = useRef<SessionToolPolicy>(initialSnapshot ?? {});
+  const toolPolicyRef = useRef<SessionToolPolicy>({ toolNames: initialSnapshot?.toolNames, chatOnly: initialSnapshot?.chatOnly });
   const [chatOnly, setChatOnly] = useState(() => isChatOnlySession(initialSnapshot));
   const toolChangeGeneration = useRef(0);
   const toolChangePending = useRef(false);
@@ -747,11 +747,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }
 
   const setToolPresetState = opts.setToolPreset ?? setToolPreset;
-  const applyToolPolicy = useCallback((policy: SessionToolPolicy) => {
-    toolPolicyRef.current = { toolNames: policy.toolNames, chatOnly: policy.chatOnly };
+  const applyToolPolicy = useCallback((policy: SessionToolPolicy, syncPreset = true) => {
+    const current = toolPolicyRef.current;
+    const { toolNames, chatOnly } = policy;
+    const changed = isChatOnlySession(policy) !== isChatOnlySession(current)
+      || toolNames?.length !== current.toolNames?.length
+      || toolNames?.some((name, index) => name !== current.toolNames?.[index]);
+    toolPolicyRef.current = { toolNames, chatOnly };
     setChatOnly(isChatOnlySession(policy));
-    setToolPresetState(policy.toolNames === undefined ? CONFIGURED_TOOL_PRESET : getPresetFromToolNames(policy.toolNames));
+    if (changed || syncPreset) setToolPresetState(toolNames === undefined ? CONFIGURED_TOOL_PRESET : getPresetFromToolNames(toolNames));
+    return changed;
   }, [setToolPresetState]);
+
+  const persistToolPolicy = useCallback((sid: string) => {
+    const policy = toolPolicyRef.current;
+    setData((previous) => previous?.sessionId === sid ? { ...previous, ...policy } : previous);
+    updateSessionViewToolPolicy(sid, policy);
+  }, []);
 
   useLayoutEffect(() => {
     if (isNew && !sessionIdRef.current) setToolPresetState(getPreferredToolPreset());
@@ -1071,6 +1083,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
+      // The pin is session-wide: even a response that cannot replace a saved
+      // branch can update it. Ignore policy from reads predating a change.
+      if (toolGeneration === toolChangeGeneration.current && applyToolPolicy(d)) {
+        toolGeneration = ++toolChangeGeneration.current;
+        persistToolPolicy(sid);
+      }
+      Object.assign(d, toolPolicyRef.current);
       const busy = agentRunningRef.current || bashRunningRef.current || isCompactingRef.current;
       const revalidating = Boolean(options?.checkDisk || restoringHistory);
       const sameBranch = Boolean(preservedLeaf && (d.preservesLeaf === true || d.leafId === preservedLeaf));
@@ -1130,7 +1149,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (preservePresentation) {
         if (!options?.checkDisk) setData((previous) => previous?.sessionId === sid ? {
-          ...previous, tree: d.tree, stats: d.stats, totalActiveMs: d.totalActiveMs, filePath: d.filePath,
+          ...previous, tree: d.tree, stats: d.stats, hasConversation: d.hasConversation ?? previous.hasConversation,
+          totalActiveMs: d.totalActiveMs, filePath: d.filePath,
         } : previous);
         return includeState ? loadSelectedState(sid) : null;
       }
@@ -1156,10 +1176,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
       const persistedMessages = revisionUnchanged ? messagesRef.current : history.messages;
-      // A slow history read still has useful messages, but not the policy
-      // that preceded a successful tool change or wrapper reconstruction.
+      // Paging to bridge a gap can await more reads while the policy changes.
       if (toolGeneration !== toolChangeGeneration.current) Object.assign(d, toolPolicyRef.current);
-      else applyToolPolicy(d);
       setData(revisionUnchanged
         ? {
             ...d,
@@ -1241,7 +1259,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (loadFlightsRef.current.get(flightKey)?.promise === flight) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
-  }, [applyToolPolicy, cancelLiveHistorySync, loadSelectedState, updateLiveBranchMismatch]);
+  }, [applyToolPolicy, cancelLiveHistorySync, loadSelectedState, persistToolPolicy, updateLiveBranchMismatch]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const cacheEpoch = sessionViewCacheEpoch();
@@ -2271,6 +2289,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return;
       }
       case "connected": {
+        const sid = sessionIdRef.current;
+        const policy = event.toolPolicy as SessionToolPolicy | undefined;
+        if (sid && typeof policy?.chatOnly === "boolean") {
+          // Even an unchanged handshake supersedes policy from an older read.
+          toolChangeGeneration.current++;
+          if (applyToolPolicy(policy, false)) persistToolPolicy(sid);
+        }
         const sync = extensionStatusSync.current;
         sync.appliedRead = contextUsageRequestIdRef.current;
         sync.changed.clear();
@@ -2302,14 +2327,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setAgentPhase({ kind: "waiting_model" });
           // The stream replays current work, not the committed transcript from
           // while we were away. Read that transcript again after attaching.
-          const sid = sessionIdRef.current;
           if (sid && !optimisticUserMessageKeyRef.current && historyReadyRef.current) {
             catchUpLiveHistory(sid, true);
           }
         }
         // Opening the stream is what resumes an idle-reaped session, so the
         // mount's state read may have found no runtime and no usage to show.
-        if (sessionIdRef.current) void refreshContextUsage(sessionIdRef.current, true);
+        if (sid) void refreshContextUsage(sid, true);
         break;
       }
       case "agent_start":
@@ -2661,7 +2685,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setExtensionDialogs((queue) => removeExtensionUiRequest(queue, event.id as string));
         break;
     }
-  }, [addNotice, applyLegacyStatusRead, applyLiveUsage, applyTasksSnapshot, opts.chatInputRef, cancelEventStreamGrace, catchUpLiveHistory, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
+  }, [addNotice, applyLegacyStatusRead, applyLiveUsage, applyTasksSnapshot, applyToolPolicy, opts.chatInputRef, cancelEventStreamGrace, catchUpLiveHistory, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, persistToolPolicy, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -4101,9 +4125,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     [entryIds, messages.length, messageKeyAliases],
   );
 
+  // A bounded view can miss saved turns. Older detail replies can also
+  // report zero own turns even when the side chat displays inherited history.
+  const hasConversation = liveUserEntryIds.size > 0
+    || (data?.hasConversation ?? Boolean(data?.context.earlierPrompt
+      || data?.context.messages.some(({ role }) => role === "user" || role === "assistant")
+      || (data?.stats && (data.stats.userMessages > 0 || data.stats.assistantMessages > 0))));
+
   return {
     // State
-    data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    data, loading, error, hasConversation, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,

@@ -22,6 +22,7 @@ const {
   invalidateSessionListCache,
 } = await jiti.import("../../../lib/session-reader.ts");
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
+const { createSideSession } = await jiti.import("../../../lib/session-fork.ts");
 const {
   readSessionUiState,
   resetSessionUiStateCacheForTests,
@@ -111,6 +112,37 @@ test("session detail distinguishes an empty pin from a profile or side chat with
   }
 });
 
+test("side chat detail reports inherited conversation without counting it as own usage", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-side-conversation-"));
+  const parent = SessionManager.create(dir, dir);
+  t.after(async () => {
+    invalidateSessionPathCache(parent.getSessionId());
+    await rm(dir, { recursive: true, force: true });
+  });
+  parent.appendMessage({ role: "user", content: "Inherited question", timestamp: 1 });
+  const answer = parent.appendMessage({ role: "assistant", content: [{ type: "text", text: "Inherited answer" }], timestamp: 2 });
+  parent.appendCompaction("Earlier exchange summarized", answer, 100);
+  const side = createSideSession(parent.getSessionFile());
+  t.after(() => invalidateSessionPathCache(side.sessionId));
+  cacheSessionPath(parent.getSessionId(), parent.getSessionFile());
+  cacheSessionPath(side.sessionId, side.path);
+
+  const open = async (tail) => {
+    const response = await getSessionDetail(new Request(`http://localhost/api/sessions/${side.sessionId}?tree=summary&tail=${tail}`), { params: Promise.resolve({ id: side.sessionId }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const detail = await open(50);
+  assert.equal(detail.info.relation.kind, "side");
+  assert.ok(detail.context.messages.some(({ role }) => role === "user"));
+  assert.equal(detail.stats.userMessages, 0);
+  assert.equal(detail.stats.assistantMessages, 0);
+  assert.equal(detail.hasConversation, true);
+  const bounded = await open(1);
+  assert.equal(bounded.context.messages.some(({ role }) => role === "user" || role === "assistant"), false);
+  assert.equal(bounded.hasConversation, true, "it is not derived from the bounded page");
+});
+
 test("the running poll identifies live sessions confirmed to auto-continue even if only their child is running", async (t) => {
   const previousRegistry = globalThis.__piSessions;
   t.after(() => { globalThis.__piSessions = previousRegistry; });
@@ -149,6 +181,58 @@ test("the running poll identifies live sessions confirmed to auto-continue even 
   const stopped = await poll();
   assert.deepEqual(stopped.runningSessionIds, initial.runningSessionIds);
   assert.deepEqual(stopped.autoContinueSessionIds, ["idle-root"]);
+});
+
+test("an idle stream reconnects to both same-id Chat-only replacements", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-pin-reconnect-"));
+  const previousEnv = process.env;
+  process.env = { ...previousEnv, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: "1", PI_WEB_DISABLE_MCP: "1" };
+  t.after(() => { process.env = previousEnv; });
+  await writeFile(join(dir, "auth.json"), "{}");
+  const manager = SessionManager.create(dir, dir);
+  manager.appendMessage({ role: "user", content: "Saved conversation", timestamp: 1 });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Saved answer" }], timestamp: 2 });
+  const id = manager.getSessionId();
+  const url = `http://localhost/api/agent/${id}`;
+  const params = { params: Promise.resolve({ id }) };
+  cacheSessionPath(id, manager.getSessionFile());
+  t.after(async () => {
+    await globalThis.__piSessions?.get(id)?.shutdown();
+    invalidateSessionPathCache(id);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const expectClosed = async (reader) => {
+    // session_start can still be binding when the first snapshot is published.
+    while (!(await reader.read()).done) { /* drain startup notices */ }
+  };
+  const attach = async () => {
+    const response = await getAgentEvents(new Request(`${url}/events`, { signal: AbortSignal.timeout(15_000) }), params);
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    t.after(() => reader.cancel());
+    await reader.read(); // transport
+    const { value } = await reader.read();
+    const connected = JSON.parse(new TextDecoder().decode(value).slice(6));
+    assert.equal(connected.type, "connected");
+    assert.equal(connected.sessionId, id);
+    assert.equal(connected.isStreaming, false);
+    return { reader, policy: connected.toolPolicy };
+  };
+  const change = async (selection) => {
+    const response = await sendAgentCommand(new Request(url, { method: "POST", body: JSON.stringify({ type: "set_tools", ...selection }) }), params);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data, { sessionId: id, recreated: true });
+  };
+
+  const first = await attach();
+  assert.deepEqual(first.policy, { chatOnly: false });
+  await change({ toolNames: [] });
+  await expectClosed(first.reader);
+  const chatOnly = await attach();
+  assert.deepEqual(chatOnly.policy, { chatOnly: true, toolNames: [] });
+  await change({});
+  await expectClosed(chatOnly.reader);
+  assert.deepEqual((await attach()).policy, { chatOnly: false });
 });
 
 test("a successful reload of a legacy wrapper reconnects only its streams to resnapshot removed statuses", async (t) => {

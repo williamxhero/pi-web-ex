@@ -8,6 +8,9 @@ const shim = fileURLToPath(new URL("./__fixtures__/react-hook-shim.mjs", import.
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: shim } });
 const { useAgentSession } = await jiti.import("./useAgentSession.ts");
 const { loopToolbarState } = await jiti.import("../lib/loop-to-done-toolbar.ts");
+const { deleteSessionViewSnapshot } = await jiti.import("../lib/session-view-cache.ts");
+const { computeSessionStats } = await jiti.import("../lib/session-stats.ts");
+const noOwnTurns = computeSessionStats([]);
 const id = "saved";
 const detail = (policy) => ({
   sessionId: id, leafId: "u", ...policy,
@@ -16,7 +19,7 @@ const detail = (policy) => ({
 const command = (data) => Response.json({ success: true, data });
 const tools = [{ name: "read", active: true }];
 
-async function setup(t, policy, relation, onCommand = () => undefined, onSystemToolsChange) {
+async function setup(t, policy, relation, onCommand = () => undefined, onSystemToolsChange, getDetail = () => detail(policy)) {
   t.mock.method(console, "error", () => {});
   globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   globalThis.window = new EventTarget();
@@ -26,24 +29,25 @@ async function setup(t, policy, relation, onCommand = () => undefined, onSystemT
   const loaded = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const { pathname } = new URL(input, "http://localhost");
-    if (pathname === `/api/sessions/${id}`) return Response.json(detail(policy));
+    if (pathname === `/api/sessions/${id}`) return Response.json(getDetail());
     if (pathname === `/api/sessions/${id}/state`) { loaded.resolve(); return Response.json({ running: false }); }
     if (pathname === `/api/agent/${id}` && init?.body) {
       return onCommand(JSON.parse(init.body)) ?? command(null);
     }
     return Response.json({ modelList: [] });
   });
-  const hook = renderHook(useAgentSession, { session: { id, cwd: "/project", path: "/saved.jsonl", relation }, newSessionCwd: null, newSessionDraftKey: null, onSystemToolsChange, t: (key) => key });
+  const mount = () => renderHook(useAgentSession, { session: { id, cwd: "/project", path: "/saved.jsonl", relation }, newSessionCwd: null, newSessionDraftKey: null, onSystemToolsChange, t: (key) => key });
+  const hook = mount();
   t.after(() => hook.unmount());
   await loaded.promise;
   hook.flush();
-  return hook;
+  return Object.assign(hook, { mount });
 }
 
 function toolbar({ result }) {
   assert.equal(result.loading, false);
   assert.equal(result.messages[0]?.content, "Saved conversation");
-  return loopToolbarState(result.extensionStatuses, true, result.chatOnly).enabled;
+  return loopToolbarState(result.extensionStatuses, result.hasConversation, result.chatOnly).enabled;
 }
 
 test("a rejected pin change does not hide auto-continue or label the session Chat only", async (t) => {
@@ -82,6 +86,26 @@ test("a late tool read cannot undo an empty pin after a same-id reconstruction",
 test("an empty profile that loads extensions is not Chat only", async (t) => {
   const profile = await setup(t, { toolNames: [], chatOnly: false }, { kind: "subagent" });
   assert.equal(toolbar(profile), false);
+});
+
+test("visible inherited turns expose auto-continue even when the detail reports zero own turns", async (t) => {
+  const hook = await setup(t, { stats: noOwnTurns }, { kind: "side" });
+  assert.equal(toolbar(hook), false);
+});
+
+test("a warm side chat stays eligible when the inherited turns are outside its saved window", async (t) => {
+  const parentHistory = detail({ chatOnly: false, hasConversation: true, stats: noOwnTurns });
+  parentHistory.context = { ...parentHistory.context, messages: [{ role: "custom", customType: "compaction", display: true }], hasMore: true };
+  parentHistory.treeFormat = "summary";
+  parentHistory.snapshotRevision = "side-chat-history";
+  const hook = await setup(t, {}, { kind: "side" }, undefined, undefined, () => parentHistory);
+  t.after(() => deleteSessionViewSnapshot(id));
+  assert.equal(hook.result.hasConversation, true);
+  hook.unmount();
+  const reopened = hook.mount();
+  t.after(() => reopened.unmount());
+  assert.equal(reopened.result.loading, false);
+  assert.equal(loopToolbarState(reopened.result.extensionStatuses, reopened.result.hasConversation, reopened.result.chatOnly).enabled, false);
 });
 
 test("an unpinned side chat with no active tools still shows auto-continue", async (t) => {

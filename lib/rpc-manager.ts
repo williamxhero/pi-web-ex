@@ -660,6 +660,12 @@ export class AgentSessionWrapper {
     return this.chatOnly;
   }
 
+  getToolPolicy() {
+    const entries = this.inner.sessionManager.getEntries() as unknown as SessionEntry[];
+    const toolNames = readSubagentSessionResources(entries)?.tools ?? readSessionToolSelection(entries);
+    return { toolNames, chatOnly: this.isChatOnly() };
+  }
+
   hasSuppressedCompletionNotifications(): boolean {
     return this.suppressCompletionNotifications;
   }

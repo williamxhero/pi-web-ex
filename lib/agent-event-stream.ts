@@ -7,6 +7,7 @@ import {
 import type { DebugEventStream } from "./debug-types";
 import { errorMessage } from "./errors";
 import type { ExtensionStatusItem } from "./types";
+import type { SessionToolPolicy } from "./chat-only";
 
 export interface AgentEventStreamSession {
   readonly isStreaming: boolean;
@@ -14,6 +15,7 @@ export interface AgentEventStreamSession {
   isAlive?(): boolean;
   isExtensionShutdownRequested?(): boolean;
   getExtensionStatuses?(): readonly ExtensionStatusItem[];
+  getToolPolicy?(): SessionToolPolicy;
   onEvent(listener: (event: AgentEventLike) => void): () => void;
 }
 
@@ -345,6 +347,7 @@ export function createAgentEventStream(
             // JSON omits this field on legacy wrappers, preserving the client's
             // status-read fallback. A real empty table is still authoritative.
             extensionStatuses: session.getExtensionStatuses?.(),
+            toolPolicy: session.getToolPolicy?.(),
             // onEvent() has just replayed every request the session still holds,
             // so a reconnecting client can drop the ones closed while it was away.
             pendingExtensionUiIds: bufferedEvents
