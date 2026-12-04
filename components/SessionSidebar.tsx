@@ -614,6 +614,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   const [fileManager, setFileManager] = useState<FileManagerAvailability | null>(null);
   const [fileManagerError, setFileManagerError] = useState<string | null>(null);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [autoContinueSessionIds, setAutoContinueSessionIds] = useState<Set<string>>(() => new Set());
   const [awaitingInputSessionIds, setAwaitingInputSessionIds] = useState<Set<string>>(() => new Set());
   // Sessions whose subagents can still report back with a run there: not done yet (#1434).
   const [subagentsActiveSessionIds, setSubagentsActiveSessionIds] = useState<Set<string>>(() => new Set());
@@ -1112,6 +1113,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         const data = await res.json() as {
           sessionListVersion: number;
           runningSessionIds?: string[];
+          autoContinueSessionIds?: string[];
           awaitingInputSessionIds?: string[];
           completionNotificationSuppressedSessionIds?: string[];
           subagentsActiveSessionIds?: string[];
@@ -1136,6 +1138,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
           if (applied || stopped || controller !== current) return;
           applied = true;
           setRunningSessionIds((previous) => sameIdsOr(previous, data.runningSessionIds ?? []));
+          setAutoContinueSessionIds((previous) => sameIdsOr(previous, data.autoContinueSessionIds ?? []));
           setAwaitingInputSessionIds((previous) => sameIdsOr(previous, data.awaitingInputSessionIds ?? []));
           setSubagentsActiveSessionIds((previous) => sameIdsOr(previous, data.subagentsActiveSessionIds ?? []));
         };
@@ -3005,6 +3008,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // Until pins and archive have loaded, archived rows would flash in.
   const treeLoading = loading || !uiStateLoaded;
   const treeProps = {
+    autoContinueSessionIds,
     layout: treeLayout,
     loading: treeLoading,
     error,

@@ -43,6 +43,7 @@ import type {
   SubagentSessionStatus,
 } from "./types";
 import { extensionUiTheme } from "./extension-ui-theme";
+import { getLoopToDoneState } from "./loop-to-done-toolbar";
 import { createHeadlessCustomUiTui, DEFAULT_CUSTOM_UI_COLUMNS, type HeadlessCustomUiTui } from "./custom-ui-terminal";
 import {
   createSubagentExtension,
@@ -3526,6 +3527,19 @@ export function getRunningRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
     if (session.isRunning()) ids.add(session.sessionId || sessionId);
+  }
+  return [...ids];
+}
+
+/** Color hint for the running poll, not another source of running state. */
+export function getAutoContinueRpcSessionIds(): string[] {
+  const ids = new Set<string>();
+  for (const [sessionId, session] of getRegistry()) {
+    if (!session.isRunning() || !session.isAlive?.() || session.isChatOnly?.()) continue;
+    // Wrappers surviving a hot reload may not expose extension statuses yet.
+    if (getLoopToDoneState(session.getExtensionStatuses?.() ?? []) === true) {
+      ids.add(session.sessionId || sessionId);
+    }
   }
   return [...ids];
 }

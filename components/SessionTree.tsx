@@ -101,6 +101,7 @@ export interface SessionTreeReveal {
 
 export interface SessionTreeProps {
   rows: SidebarRow[];
+  autoContinueSessionIds?: ReadonlySet<string>;
   layout: SidebarLayout;
   /** Shown above the footer rows when there are no session/group rows; null = none. */
   emptyLabel: string | null;
@@ -444,6 +445,7 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
                   <SessionRowView
                     key={row.key}
                     row={row}
+                    autoContinuing={props.autoContinueSessionIds?.has(row.family.root.id) === true}
                     layout={layout}
                     top={top}
                     height={height}
@@ -524,6 +526,7 @@ function startSessionDrag(event: ReactDragEvent<HTMLElement>, root: SessionInfo)
 
 const SessionRowView = memo(function SessionRowView({
   row,
+  autoContinuing,
   layout,
   top,
   height,
@@ -534,6 +537,7 @@ const SessionRowView = memo(function SessionRowView({
   handlers,
 }: {
   row: SessionRow;
+  autoContinuing: boolean;
   layout: SidebarLayout;
   top: number;
   height: number;
@@ -630,7 +634,7 @@ const SessionRowView = memo(function SessionRowView({
     metaTitle = t("sidebar.agentAwaitingInput");
   } else if (status.running) {
     meta = <SpinnerIcon size={12} label={t("sidebar.agentRunning")} />;
-    metaState = " is-running";
+    metaState = autoContinuing ? " is-running is-auto-continuing" : " is-running";
     metaTitle = t("sidebar.agentRunning");
   } else if (status.unread) {
     meta = <span className="session-tree-unread" role="img" aria-label={t("sidebar.newSessionActivity")} />;

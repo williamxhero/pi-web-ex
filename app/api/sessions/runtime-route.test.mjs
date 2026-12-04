@@ -77,6 +77,45 @@ test("list versions expose idle session creation, rename and deletion to other w
   assert.equal((await (await getRunningSessions()).json()).sessionListVersion, deleted.sessionListVersion);
 });
 
+test("the running poll identifies only live running sessions confirmed to auto-continue", async (t) => {
+  const previousRegistry = globalThis.__piSessions;
+  t.after(() => { globalThis.__piSessions = previousRegistry; });
+  const status = (text) => [{ key: "loop-to-done", text }];
+  const enabled = "● 自动续跑：已开启";
+  let liveStatus = status(enabled);
+  const wrapper = (text, overrides = {}) => ({
+    isAlive: () => true,
+    isRunning: () => true,
+    isAwaitingInput: () => false,
+    isChatOnly: () => false,
+    hasSuppressedCompletionNotifications: () => false,
+    getExtensionStatuses: () => status(text),
+    ...overrides,
+  });
+  globalThis.__piSessions = new Map([
+    ["registered-key", wrapper(enabled, { sessionId: "on", getExtensionStatuses: () => liveStatus })],
+    ["off", wrapper("○ 自动续跑：已关闭")],
+    ["blocked", wrapper("■ 自动续跑：硬阻塞")],
+    ["completed", wrapper("✓ 自动续跑：已完成")],
+    ["unknown", wrapper("unrecognized")],
+    ["unreported", wrapper(enabled, { getExtensionStatuses: () => [] })],
+    ["legacy", wrapper(enabled, { getExtensionStatuses: undefined })],
+    ["chat-only", wrapper(enabled, { isChatOnly: () => true })],
+    ["closing", wrapper(enabled, { isAlive: () => false })],
+    ["idle", wrapper(enabled, { isRunning: () => false })],
+  ]);
+
+  const poll = async () => (await (await getRunningSessions()).json());
+  const initial = await poll();
+  assert.deepEqual(initial.runningSessionIds, ["on", "off", "blocked", "completed", "unknown", "unreported", "legacy", "chat-only", "closing"]);
+  assert.deepEqual(initial.autoContinueSessionIds, ["on"]);
+
+  liveStatus = status("■ 自动续跑：手动停止");
+  const stopped = await poll();
+  assert.deepEqual(stopped.runningSessionIds, initial.runningSessionIds);
+  assert.deepEqual(stopped.autoContinueSessionIds, []);
+});
+
 test("the running poll carries the sidebar state revision and deleting a session forgets its pins", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-web-ui-state-delete-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;

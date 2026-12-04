@@ -1,4 +1,4 @@
-// Ticket #24. Run in an idle worktree: node e2e/loop-to-done-toolbar.mjs [new evidence directory]
+// Tickets #24 and #25. Run in an idle worktree: node e2e/loop-to-done-toolbar.mjs [new evidence directory]
 // Uses the Tasks proof's owned Next job on Windows and an isolated Pi home, with no model.
 import './spec-10-windows-hide.cjs';
 import assert from 'node:assert/strict';
@@ -31,8 +31,9 @@ await writeFile(join(agent, 'auth.json'), '{}');
 const main = 'loop-fixture-main';
 const chat = 'loop-fixture-chat-only';
 const assistant = 'loop-fixture-assistant';
+const background = 'loop-fixture-background';
 const timestamp = '2026-08-23T00:00:00.000Z';
-for (const id of [main, chat, assistant]) {
+for (const id of [main, chat, assistant, background]) {
   const text = `Saved conversation: ${id}`;
   const message = id === assistant
     ? { role: 'assistant', content: [{ type: 'text', text }], api: 'openai-completions', provider: 'fixture', model: 'fixture', stopReason: 'stop', timestamp: Date.parse(timestamp) }
@@ -44,7 +45,11 @@ for (const id of [main, chat, assistant]) {
   ].map((value) => JSON.stringify(value)).join('\n') + '\n');
 }
 const extensionFile = join(extensions, 'loop-fixture.js');
-await writeFile(extensionFile, `export default function (pi) {
+await writeFile(extensionFile, `import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+export default function (pi) {
   const publish = (ctx, enabled, phase) => {
     ctx.ui.setStatus('loop-to-done.phase', phase);
     ctx.ui.setStatus('loop-to-done', enabled ? '● 自动续跑：已开启' : '○ 自动续跑：已关闭');
@@ -59,6 +64,24 @@ await writeFile(extensionFile, `export default function (pi) {
     ctx.ui.setStatus('fixture', undefined);
     if (phase !== 'unrelated') publish(ctx, phase === 'judging', phase);
   } });
+  // Hold two real wrappers busy without a model, subprocess, or browser stream
+  // for the background session. Test-owned marker files drive only this fixture.
+  pi.on('user_bash', async ({ command, cwd }, ctx) => {
+    if (!['fixture-spinner-background', 'fixture-spinner-ordinary'].includes(command)) throw new Error('Unexpected shell command');
+    const marked = (name) => existsSync(join(cwd, 'spinner-' + name));
+    publish(ctx, false, 'off');
+    let enabled = false;
+    const deadline = Date.now() + 60_000;
+    while (!marked('release') && Date.now() < deadline) {
+      const next = command === 'fixture-spinner-background' && marked('on') && !marked('off');
+      if (next !== enabled) {
+        enabled = next;
+        publish(ctx, enabled, enabled ? 'judging' : 'stopped');
+      }
+      await delay(50);
+    }
+    return { result: { output: 'Fixture only', exitCode: 0, cancelled: false, truncated: false } };
+  });
   pi.on('before_agent_start', () => { throw new Error('This proof must not start a model'); });
 }`);
 
@@ -97,9 +120,9 @@ const assertLoop = async (tab, on, label) => {
   await expect(loop(tab)).toHaveAttribute('aria-pressed', String(on));
   await expect(loop(tab)).toHaveAttribute('title', label);
 };
-async function command(id, body) {
+async function command(id, body, timeout = 20_000) {
   const response = await fetch(`${origin}/api/agent/${id}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
   });
   const result = await response.json();
   assert.ok(response.ok && result.success, JSON.stringify(result));
@@ -194,6 +217,66 @@ await withAcceptanceCleanup(async () => {
     await assertLoop(page, false, label);
   }
   console.log('PASS: startup snapshot, enable-only click, live stop/terminal phases, unrelated removal, stale usage ignored');
+
+  const row = (id) => page.locator(`[data-row-key="session:group:${id}"]`);
+  const spinner = (id) => row(id).locator('.session-tree-meta .sidebar-spin');
+  const mark = (name) => writeFile(join(project, `spinner-${name}`), '');
+  const palette = await page.evaluate(() => {
+    const swatch = document.body.appendChild(document.createElement('span'));
+    const resolveColor = (token) => {
+      swatch.style.color = `var(${token})`;
+      return getComputedStyle(swatch).color;
+    };
+    const colors = { blue: resolveColor('--accent'), green: resolveColor('--ansi-green') };
+    swatch.remove();
+    return colors;
+  });
+  assert.notEqual(palette.blue, palette.green);
+  const expectStroke = async (id, color) => {
+    await expect(spinner(id)).toBeVisible({ timeout: 12_000 });
+    await expect(spinner(id).locator('path')).toHaveCSS('stroke', color, { timeout: 8_000 });
+  };
+  const unexpectedRequests = [];
+  const recordUnexpectedRequest = (request) => {
+    if (request.isNavigationRequest() || new URL(request.url()).pathname === `/api/agent/${background}/events`) {
+      unexpectedRequests.push(request.url());
+    }
+  };
+  page.on('request', recordUnexpectedRequest);
+  await publish('judging');
+  await assertLoop(page, true, 'Checking the next step');
+  await expect(row(main)).toBeVisible();
+  await expect(spinner(main)).toHaveCount(0);
+  const hold = (id, kind) => command(id, { type: 'bash', command: `fixture-spinner-${kind}` }, 70_000).catch((error) => error);
+  const running = [hold(main, 'ordinary'), hold(background, 'background')];
+  try {
+    await expectStroke(main, palette.blue);
+    await expectStroke(background, palette.blue);
+    await mark('on');
+    await expectStroke(background, palette.green);
+    await expectStroke(main, palette.blue);
+    await page.screenshot({ path: join(evidence, 'row-colors.png') });
+    const group = page.locator('.session-tree-group-toggle').filter({ hasText: 'project' });
+    await group.click();
+    await expect(row(background)).toHaveCount(0);
+    await expect(group.locator('.session-tree-summary-running svg path')).toHaveCSS('stroke', palette.blue);
+    await group.click();
+    await expectStroke(background, palette.green);
+    await mark('off');
+    await expectStroke(background, palette.blue);
+    await expectStroke(main, palette.blue);
+    assert.equal(new URL(page.url()).searchParams.get('session'), main);
+    assert.deepEqual(unexpectedRequests, [], 'the poll updated the row without navigation or a background stream');
+  } finally {
+    page.off('request', recordUnexpectedRequest);
+    await mark('release');
+    assert.deepEqual(await Promise.all(running), [undefined, undefined]);
+  }
+  await expect(spinner(background)).toHaveCount(0);
+  await expect(spinner(main)).toHaveCount(0);
+  await publish('completed');
+  await assertLoop(page, false, 'Verified complete');
+  console.log(`PASS: background row blue → green → blue (${palette.blue} → ${palette.green}); ordinary row stays blue, collapsed row resumes green, idle stays idle`);
 
   const visibility = (value) => page.evaluate((state) => {
     window.loopProof.visibility = state;
