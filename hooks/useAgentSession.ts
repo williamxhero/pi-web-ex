@@ -614,6 +614,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // The saved resource policy is independent of the picker's live tool display.
   const toolPolicyRef = useRef<SessionToolPolicy>({ toolNames: initialSnapshot?.toolNames, chatOnly: initialSnapshot?.chatOnly });
   const [chatOnly, setChatOnly] = useState(() => isChatOnlySession(initialSnapshot));
+  // History policy and live tool/state reads have different freshness rules.
+  const toolPolicyGeneration = useRef(0);
   const toolChangeGeneration = useRef(0);
   const toolChangePending = useRef(false);
   const agentRunningRef = useRef(false);
@@ -990,7 +992,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
     const presentation = presentationRef.current.generation;
-    let toolGeneration = toolChangeGeneration.current;
+    let policyGeneration = toolPolicyGeneration.current;
     const flightKey = options?.force ? `force:${sid}` : options?.afterAttach ? `attach:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
     const inflight = options?.force || options?.afterAttach ? undefined : loadFlightsRef.current.get(flightKey);
     if (inflight?.runId === runId && inflight.version === liveTranscriptVersionRef.current
@@ -1039,7 +1041,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!current()) return null;
       const rebuilt = sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1";
       if (rebuilt) {
-        if (toolGeneration === toolChangeGeneration.current) toolGeneration = ++toolChangeGeneration.current;
+        if (policyGeneration === toolPolicyGeneration.current) {
+          policyGeneration = ++toolPolicyGeneration.current;
+          toolChangeGeneration.current++;
+        }
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
@@ -1078,15 +1083,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         d.totalActiveMs = 0;
         d.snapshotRevision = d.diskRevision;
       }
-      if (d.wrapperRebuilt && !rebuilt && toolGeneration === toolChangeGeneration.current) {
-        toolGeneration = ++toolChangeGeneration.current;
+      if (d.wrapperRebuilt && !rebuilt && policyGeneration === toolPolicyGeneration.current) {
+        policyGeneration = ++toolPolicyGeneration.current;
+        toolChangeGeneration.current++;
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
       // The pin is session-wide: even a response that cannot replace a saved
       // branch can update it. Ignore policy from reads predating a change.
-      if (toolGeneration === toolChangeGeneration.current && applyToolPolicy(d)) {
-        toolGeneration = ++toolChangeGeneration.current;
+      if (policyGeneration === toolPolicyGeneration.current && applyToolPolicy(d)) {
+        policyGeneration = ++toolPolicyGeneration.current;
+        toolChangeGeneration.current++;
         persistToolPolicy(sid);
       }
       Object.assign(d, toolPolicyRef.current);
@@ -1177,7 +1184,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       );
       const persistedMessages = revisionUnchanged ? messagesRef.current : history.messages;
       // Paging to bridge a gap can await more reads while the policy changes.
-      if (toolGeneration !== toolChangeGeneration.current) Object.assign(d, toolPolicyRef.current);
+      if (policyGeneration !== toolPolicyGeneration.current) Object.assign(d, toolPolicyRef.current);
       setData(revisionUnchanged
         ? {
             ...d,
@@ -2292,9 +2299,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const sid = sessionIdRef.current;
         const policy = event.toolPolicy as SessionToolPolicy | undefined;
         if (sid && typeof policy?.chatOnly === "boolean") {
-          // Even an unchanged handshake supersedes policy from an older read.
-          toolChangeGeneration.current++;
-          if (applyToolPolicy(policy, false)) persistToolPolicy(sid);
+          // Even an unchanged handshake supersedes policy from older history,
+          // but it must not discard live reads for the newly confirmed policy.
+          toolPolicyGeneration.current++;
+          if (applyToolPolicy(policy, false)) {
+            toolChangeGeneration.current++;
+            persistToolPolicy(sid);
+          }
         }
         const sync = extensionStatusSync.current;
         sync.appliedRead = contextUsageRequestIdRef.current;
@@ -3647,6 +3658,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       });
       deleteSessionViewSnapshot(sid);
       if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
+      toolPolicyGeneration.current++;
       generation = ++toolChangeGeneration.current;
       const policy = { toolNames, chatOnly: isChatOnlySession({ toolNames }) };
       applyToolPolicy(policy);

@@ -25,7 +25,16 @@ async function setup(t, policy, relation, onCommand = () => undefined, onSystemT
   globalThis.window = new EventTarget();
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
-  globalThis.EventSource = class { readyState = 0; close() { this.readyState = 2; } };
+  const sources = [];
+  globalThis.EventSource = class {
+    readyState = 0;
+    constructor() { sources.push(this); }
+    close() { this.readyState = 2; }
+    emit(event) {
+      this.readyState = 1;
+      this.onmessage?.({ data: JSON.stringify(event) });
+    }
+  };
   const loaded = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const { pathname } = new URL(input, "http://localhost");
@@ -41,7 +50,7 @@ async function setup(t, policy, relation, onCommand = () => undefined, onSystemT
   t.after(() => hook.unmount());
   await loaded.promise;
   hook.flush();
-  return Object.assign(hook, { mount });
+  return Object.assign(hook, { mount, sources });
 }
 
 function toolbar({ result }) {
@@ -81,6 +90,45 @@ test("a late tool read cannot undo an empty pin after a same-id reconstruction",
   assert.equal(toolbar(hook), undefined);
   assert.equal(hook.result.toolPreset, "none");
   assert.deepEqual(displayedTools, [], "the Tools panel also keeps the replacement wrapper's result");
+});
+
+test("the replacement stream confirming a local pin keeps pending Tools and System refreshes", async (t) => {
+  const pendingTools = Promise.withResolvers();
+  const pendingState = Promise.withResolvers();
+  const toolsRequested = Promise.withResolvers();
+  const stateRequested = Promise.withResolvers();
+  let recreated = false;
+  let displayedTools;
+  const hook = await setup(t, { toolNames: ["read"], chatOnly: false }, undefined, ({ type }) => {
+    if (type === "set_tools") {
+      recreated = true;
+      return command({ sessionId: id, recreated: true });
+    }
+    if (type === "get_tools") {
+      if (!recreated) return command(tools);
+      toolsRequested.resolve();
+      return pendingTools.promise;
+    }
+    if (type === "get_state") {
+      stateRequested.resolve();
+      return pendingState.promise;
+    }
+  }, (nextTools) => { displayedTools = nextTools; });
+  await hook.result.loadTools(id);
+  assert.deepEqual(displayedTools, tools);
+  const original = hook.sources.at(-1);
+  const refresh = hook.result.handleToolPresetChange("none");
+  await Promise.all([toolsRequested.promise, stateRequested.promise]);
+  const replacement = hook.sources.at(-1);
+  assert.notEqual(replacement, original);
+  replacement.emit({ type: "connected", sessionId: id, isStreaming: false,
+    extensionStatuses: [], toolPolicy: { toolNames: [], chatOnly: true } });
+  const systemPrompt = "Replacement system prompt";
+  pendingTools.resolve(command([]));
+  pendingState.resolve(command({ systemPrompt }));
+  await refresh;
+  hook.flush();
+  assert.deepEqual({ tools: displayedTools, systemPrompt: hook.result.systemPrompt }, { tools: [], systemPrompt });
 });
 
 test("an empty profile that loads extensions is not Chat only", async (t) => {
