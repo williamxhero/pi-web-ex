@@ -12,7 +12,7 @@
 //   streaming state, queued messages, run state, or SSE objects.
 
 import { getTurnAnchors, isHiddenCustomMessage } from "./message-display";
-import type { AgentMessage } from "./types";
+import type { AgentMessage, SessionContext } from "./types";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
 export interface SessionViewSnapshot {
@@ -27,6 +27,7 @@ export interface SessionViewSnapshot {
 	toolNames?: string[];
 	messages: AgentMessage[];
 	entryIds: string[];
+	earlierPrompt?: SessionContext["earlierPrompt"];
 	leafId: string | null;
 	/** Oldest entry id currently loaded — the pagination cursor. */
 	oldestEntryId: string | null;

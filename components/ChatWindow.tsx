@@ -301,7 +301,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
 
   const {
-    loading, error, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    data, loading, error, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -311,7 +311,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     isAutoThinkingSelection,
     defaultModel,
     savedDefaultThinkingLevel,
-    agentPhase,
+    agentPhase, canShowLiveTail,
     isNew,
     editEntryId,
     showScrollToBottom,
@@ -743,7 +743,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
   // While a run goes, an extension message that opened it anchors its turn before the reply lands.
-  const openTail = agentRunning || isStreaming;
+  const openTail = canShowLiveTail && (agentRunning || isStreaming);
   const turnAnchors = useMemo(() => getTurnAnchors(messages, { openTail }), [messages, openTail]);
   const turnRefCount = messages.reduce((count, message, idx) => count + (hasTurnRef(message, turnAnchors[idx]) ? 1 : 0), 0);
   // Stable Map identity: `messages` doesn't change during streaming updates
@@ -1034,6 +1034,14 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           <ExtensionCustomPanel key={extensionCustomUi.id} request={extensionCustomUi} waitingCount={waitingExtensionCustomUiCount} onInput={sendExtensionCustomInput} />
         )}
         {!isEmptyNew && <>
+        {hasEarlierMessages && data?.context.earlierPrompt && !entryIds.includes(data.context.earlierPrompt.entryId) && !messages.some((message) => message.role === "user") && (
+          <details className="shrink-0 border-b border-border px-4 py-1 text-xs text-text-muted" data-earlier-prompt={data.context.earlierPrompt.entryId}>
+            <summary className="cursor-pointer truncate" title={data.context.earlierPrompt.text}>
+              {t("chat.turnPrompt")}{" · "}{data.context.earlierPrompt.text || t("chat.promptAttachment")}
+            </summary>
+            <div className="max-h-32 overflow-auto whitespace-pre-wrap break-words py-2 text-text">{data.context.earlierPrompt.text || t("chat.promptAttachment")}</div>
+          </details>
+        )}
         <div
           ref={scrollContainerRef}
           // The message list is the one place long output has to be dragged through,
@@ -1164,7 +1172,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   continue;
                 }
 
-                const isLiveTail = (sessionBusy || isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
+                const isLiveTail = canShowLiveTail && (sessionBusy || isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
                 if (isLiveTail) {
                   for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
                     rendered.push(renderMessage(renderIdx));
@@ -1285,11 +1293,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 </>
               );
             })()}
-            {isStreaming && hasStreamingContent && (
+            {canShowLiveTail && isStreaming && hasStreamingContent && (
               <StreamingReply store={streamingStore} onCommit={updatePromptAnchor} toolResults={toolResultsMap} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />
             )}
 
-            {(agentRunning || isCompacting) && !hasStreamingContent && (agentPhase || isCompacting) && (
+            {canShowLiveTail && (agentRunning || isCompacting) && !hasStreamingContent && (agentPhase || isCompacting) && (
               <div className="break-words py-2 text-[13px] text-text-muted">
                 <span className="animate-[pulse_1.5s_infinite]">{phaseLabel(agentPhase, t, isCompacting, (queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0))}</span>
               </div>

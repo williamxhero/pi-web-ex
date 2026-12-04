@@ -8,6 +8,7 @@ import type {
   ExtensionStatusItem,
   ExtensionUiRequest,
   ExtensionWidgetItem,
+  SessionContext,
   SessionInfo,
   SessionTreeNode,
   ToolResultMessage,
@@ -90,15 +91,7 @@ export interface SessionData {
   requestedLeafExists?: boolean;
   /** "summary" when `tree` carries the body-free navigation format. */
   treeFormat?: "summary";
-  context: {
-    messages: AgentMessage[];
-    entryIds: string[];
-    oldestEntryId: string | null;
-    hasMore: boolean;
-    turnsBefore: number;
-    thinkingLevel: string;
-    model: { provider: string; modelId: string } | null;
-  };
+  context: SessionContext;
   /** Cumulative usage over ALL session-file entries (incl. compacted history). */
   stats?: SessionFileStats;
   /** True when GET ?force=1 dropped a stale live wrapper and rebuilt from disk. */
@@ -556,6 +549,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [compactError, setCompactError] = useState<string | null>(null);
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
+  const [checkingLiveHistory, setCheckingLiveHistory] = useState(false);
+  const [liveBranchMismatch, setLiveBranchMismatch] = useState(false);
   const [promptAnchorActive, setPromptAnchorActive] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
@@ -661,6 +656,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const sessionReadSeqRef = useRef(0);
   // Unlike the prompt id, this also moves when the transcript advances within a run.
   const liveTranscriptVersionRef = useRef(0);
+  // After reconnect, completed events may advance beyond what the page has
+  // loaded. The catch-up read owns that committed suffix until it is contiguous.
+  const liveHistorySyncRef = useRef<{ sid: string; runId: number; pending: boolean; controller: AbortController } | null>(null);
+  const historyReadyRef = useRef(Boolean(initialSnapshot));
+  const cancelLiveHistorySync = useCallback(() => {
+    liveHistorySyncRef.current?.controller.abort();
+    liveHistorySyncRef.current = null;
+  }, []);
+  const liveBranchMismatchRef = useRef(false);
+  const updateLiveBranchMismatch = useCallback((mismatch: boolean) => {
+    liveBranchMismatchRef.current = mismatch;
+    setLiveBranchMismatch(mismatch);
+  }, []);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
@@ -937,7 +945,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
     const presentation = presentationRef.current.generation;
-    const flightKey = options?.force ? `force:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
+    const flightKey = options?.force ? `force:${sid}` : options?.afterAttach ? `attach:${sid}` : options?.checkDisk ? `check:${sid}` : options?.metadataOnly ? `metadata:${sid}` : sid;
     const inflight = options?.force || options?.afterAttach ? undefined : loadFlightsRef.current.get(flightKey);
     if (inflight?.runId === runId && inflight.version === liveTranscriptVersionRef.current
       && inflight.presentation === presentation && (!options?.settled || inflight.settled)) {
@@ -948,14 +956,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // request missed. Do not wait for it or let it replace the newer history.
     if (options?.settled || options?.afterAttach) liveTranscriptVersionRef.current++;
     const version = liveTranscriptVersionRef.current;
+    const catchUp = options?.afterAttach ? liveHistorySyncRef.current : null;
   const flight = (async (): Promise<unknown> => {
     let messagesLoaded = false;
     const readSeq = ++sessionReadSeqRef.current;
     const cacheEpoch = sessionViewCacheEpoch();
     const preview = diskPreviewRef.current;
     const current = () => sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid;
-    const ownsPresentation = () => current() && presentation === presentationRef.current.generation
-      && runId === promptRunIdRef.current && version === liveTranscriptVersionRef.current;
+    const branchAtStart = presentationRef.current.explicitLeaf;
+    const requestedLeaf = activeLeafIdRef.current;
+    const ownsSelection = () => current() && runId === promptRunIdRef.current && !catchUp?.controller.signal.aborted
+      && (presentation === presentationRef.current.generation || (catchUp && liveHistorySyncRef.current === catchUp
+        && branchAtStart === presentationRef.current.explicitLeaf && requestedLeaf === activeLeafIdRef.current));
+    const ownsPresentation = () => ownsSelection() && version === liveTranscriptVersionRef.current;
     // Preflight compaction can finish before pi inserts the optimistic prompt
     // into its history. Only settlement may replace that still-pending bubble.
     const awaitingPrompt = !options?.settled && optimisticUserMessageKeyRef.current !== null;
@@ -970,17 +983,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         params.set("ifDiskRevision", preview.diskRevision);
         if (preview.leafId) params.set("ifDiskLeaf", preview.leafId);
       }
-      const restoringHistory = options?.restoreHistory && activeLeafIdRef.current !== null
-        && (presentationRef.current.explicitLeaf || presentationRef.current.paged);
-      const preservedLeaf = preview?.leafId ?? (restoringHistory ? activeLeafIdRef.current : null);
+      const localPrompt = runId !== 0 && !liveBranchMismatchRef.current;
+      const restoringHistory = requestedLeaf !== null && ((options?.restoreHistory
+        && (branchAtStart || presentationRef.current.paged)) || (options?.settled
+        && (presentationRef.current.paged || (!localPrompt && branchAtStart))));
+      const preservedLeaf = preview?.leafId ?? (restoringHistory ? requestedLeaf : null);
       if (preservedLeaf) params.set("preserveLeaf", preservedLeaf);
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, { signal: catchUp?.controller.signal });
       if (!current()) return null;
       if (sessionReadSeqRef.current === readSeq && res.headers.get("x-pi-wrapper-rebuilt") === "1") {
         eventConnectionRef.current?.close("rebuilt");
         eventConnectionRef.current?.maintain(sid);
       }
-      if (!ownsPresentation() || res.status === 204) return null;
+      if (!ownsPresentation()) return null;
+      if (res.status === 204) {
+        historyReadyRef.current = true;
+        if (catchUp && catchUp === liveHistorySyncRef.current) {
+          liveHistorySyncRef.current = null;
+          updateLiveBranchMismatch(false);
+          setCheckingLiveHistory(false);
+        }
+        return null;
+      }
       if (res.status === 404) {
         if (sessionReadSeqRef.current !== readSeq || awaitingPrompt) return null;
         if (showLoading || options?.checkDisk) {
@@ -1012,25 +1036,73 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       const busy = agentRunningRef.current || bashRunningRef.current || isCompactingRef.current;
       const revalidating = Boolean(options?.checkDisk || restoringHistory);
+      const sameBranch = Boolean(preservedLeaf && (d.preservesLeaf === true || d.leafId === preservedLeaf));
+      const keepPages = revalidating && presentationRef.current.paged;
+      // Use the server's leaf to page backwards across any gap. Only an
+      // overlapping entry ID proves where the old view meets the live tail.
+      let history = d.context;
+      const anchor = entryIdsRef.current.at(-1);
+      let added = anchor && sameBranch ? entriesAfter(anchor, d.context) : null;
+      if (keepPages && anchor && sameBranch && !added && d.leafId && d.context.hasMore && !awaitingPrompt && !options?.metadataOnly
+        && (!options?.checkDisk || !busy || !d.diskRevision)) {
+        const pages = [history];
+        let before = history.oldestEntryId;
+        while (before && pages.at(-1)?.hasMore && pages.length < 20 && !added) {
+          const query = new URLSearchParams({ leafId: d.leafId, before, deferThinking: "1", deferMedia: "1" });
+          const page = await fetch(`/api/sessions/${encodeURIComponent(sid)}/context?${query}`, { signal: catchUp?.controller.signal });
+          if (!page.ok || !ownsPresentation()) break;
+          const value = await page.json() as { leafId?: string | null; context: SessionData["context"] };
+          if (!ownsPresentation() || value.leafId !== d.leafId || value.context.oldestEntryId === before) break;
+          pages.push(value.context);
+          before = value.context.oldestEntryId;
+          const prefix = entriesAfter(anchor, value.context);
+          if (prefix) {
+            const tail = pages.slice(0, -1).reverse();
+            added = { messages: [...prefix.messages, ...tail.flatMap((item) => item.messages)], entryIds: [...prefix.entryIds, ...tail.flatMap((item) => item.entryIds)] };
+          }
+        }
+        if (!ownsPresentation()) return null;
+      }
+      const retainPrefix = keepPages && added && entryIdsRef.current.at(-1) === anchor
+        && messagesRef.current.length >= entryIdsRef.current.length;
+      if (retainPrefix && added) {
+        history = { ...d.context, messages: [...messagesRef.current.slice(0, entryIdsRef.current.length), ...added.messages],
+          entryIds: [...entryIdsRef.current, ...added.entryIds], oldestEntryId: historyCursorRef.current,
+          earlierPrompt: dataRef.current?.context.earlierPrompt,
+          hasMore: hasEarlierMessagesRef.current, turnsBefore: earlierTurnCountRef.current };
+      }
       // A live manager or a racing full read cannot invalidate a saved leaf.
       const historyInvalid = revalidating && !busy && Boolean(preservedLeaf && d.diskRevision)
         && d.requestedLeafExists === false;
       // A live snapshot can advance the normal warm view during a run. A disk
       // page cannot: the wrapper, not the disk scan, owns the active transcript.
       const preservePresentation = awaitingPrompt || options?.metadataOnly || (options?.checkDisk && busy && Boolean(d.diskRevision))
-        || (!historyInvalid && ((revalidating && (presentationRef.current.paged || presentationRef.current.explicitLeaf))
-          || (preservedLeaf && d.preservesLeaf !== true && d.leafId !== preservedLeaf)));
+        || (!historyInvalid && ((presentationRef.current.explicitLeaf && revalidating && !sameBranch)
+          || (preservedLeaf && !sameBranch && !keepPages)));
+      const confirmsMismatch = revalidating && !options?.metadataOnly && branchAtStart
+        && !sameBranch && !historyInvalid && Boolean(preservedLeaf) && !d.diskRevision;
+      if (confirmsMismatch) updateLiveBranchMismatch(true);
+      if (options?.settled && (!preservePresentation || confirmsMismatch)) {
+        cancelLiveHistorySync();
+        setCheckingLiveHistory(false);
+      }
+      if (catchUp && catchUp === liveHistorySyncRef.current) {
+        updateLiveBranchMismatch(branchAtStart && !sameBranch && !historyInvalid);
+        liveHistorySyncRef.current = null;
+        setCheckingLiveHistory(false);
+      }
       if (preservePresentation) {
         if (!options?.checkDisk) setData((previous) => previous?.sessionId === sid ? {
           ...previous, tree: d.tree, stats: d.stats, totalActiveMs: d.totalActiveMs, filePath: d.filePath,
         } : previous);
         return includeState ? loadSelectedState(sid) : null;
       }
-      if (historyInvalid || (!revalidating && !options?.metadataOnly && !busy && !options?.checkDisk)) {
+      if (historyInvalid || (!catchUp && !keepPages && !revalidating && !options?.metadataOnly && !busy && !options?.checkDisk)) {
         // A full foreground read (e.g. after a run or navigation) owns its new cursor.
         // A deliberate navigation keeps its explicit leaf, but drops older pages.
         presentationRef.current = { generation: presentation + 1, explicitLeaf: !historyInvalid && presentationRef.current.explicitLeaf, paged: false };
       }
+      if (historyInvalid || (sameBranch && !d.diskRevision)) updateLiveBranchMismatch(false);
       if (preview && (!options?.checkDisk || !d.diskRevision)) diskPreviewRef.current = null;
       if ((lastReadContextRef.current?.seq ?? 0) < readSeq) {
         lastReadContextRef.current = { sid, seq: readSeq, messages: d.context.messages, entryIds: d.context.entryIds ?? [] };
@@ -1046,7 +1118,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && cached.leafId === d.leafId && activeLeafIdRef.current === d.leafId
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
-      const persistedMessages = revisionUnchanged ? messagesRef.current : d.context.messages;
+      const persistedMessages = revisionUnchanged ? messagesRef.current : history.messages;
       setData(revisionUnchanged
         ? {
             ...d,
@@ -1057,21 +1129,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               oldestEntryId: historyCursorRef.current,
               hasMore: hasEarlierMessagesRef.current,
               turnsBefore: earlierTurnCountRef.current,
+              earlierPrompt: dataRef.current?.context.earlierPrompt,
             },
           }
-        : d);
+        : { ...d, context: history });
       setActiveLeafId(d.leafId);
       if (!revisionUnchanged) {
         const previous = { messages: messagesRef.current, entryIds: entryIdsRef.current };
-        const next = { messages: persistedMessages, entryIds: d.context.entryIds ?? [] };
+        const next = { messages: persistedMessages, entryIds: history.entryIds ?? [] };
         setMessageKeyAliases((aliases) => carryMessageKeys({ ...previous, aliases }, next));
         // The read has their entry ids in `entryIds`.
         setLiveUserEntryIds(new Map());
         setMessages(next.messages);
         setEntryIds(next.entryIds);
-        setHistoryCursor(d.context.oldestEntryId);
-        setHasEarlierMessages(d.context.hasMore);
-        setEarlierTurnCount(d.context.turnsBefore ?? 0);
+        setHistoryCursor(history.oldestEntryId);
+        setHasEarlierMessages(history.hasMore);
+        setEarlierTurnCount(history.turnsBefore ?? 0);
       }
       // Tool-preset state is independent of the view cache: it must be applied
       // on every read, cached window or not (#700).
@@ -1086,7 +1159,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           sessionId: sid,
           revision: d.snapshotRevision,
           diskRevision: d.diskRevision ?? undefined,
-          historyView: presentationRef.current.explicitLeaf ? "branch" as const : undefined,
+          historyView: presentationRef.current.explicitLeaf ? "branch" as const : presentationRef.current.paged ? "paged" as const : undefined,
           hasBranches: d.hasBranches,
           toolNames: d.toolNames,
           messages: d.context.messages,
@@ -1095,12 +1168,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           oldestEntryId: d.context.oldestEntryId,
           hasMore: d.context.hasMore,
           turnsBefore: d.context.turnsBefore ?? 0,
+          earlierPrompt: d.context.earlierPrompt,
           summaryTree: undefined,
           thinkingLevel: d.context.thinkingLevel,
           model: d.context.model,
           stats: d.stats,
           totalActiveMs: d.totalActiveMs,
-          loadedEntryIds: d.context.entryIds ?? [],
+          loadedEntryIds: history.entryIds ?? [],
         };
         setSessionViewSnapshot(snapshot);
         if (options?.checkDisk && d.diskRevision) diskPreviewRef.current = { ...snapshot, savedAt: Date.now() };
@@ -1110,13 +1184,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
 
       messagesLoaded = true;
+      historyReadyRef.current = true;
       if (afterRun && readSeq > deferredBashReadSeqRef.current) setPendingBash((pending) => (pending?.result ? null : pending));
       if (showLoading) setLoading(false);
       if (!includeState) return null;
 
       return await loadSelectedState(sid);
     } catch (e) {
-      if (ownsPresentation() && !options?.checkDisk && !options?.metadataOnly) setError(String(e));
+      if (ownsPresentation() && !catchUp && !options?.checkDisk && !options?.metadataOnly) setError(String(e));
       return "error";
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
@@ -1127,10 +1202,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (loadFlightsRef.current.get(flightKey)?.promise === flight) loadFlightsRef.current.delete(flightKey);
     });
     return await flight;
-  }, [loadSelectedState, setToolPresetState]);
+  }, [cancelLiveHistorySync, loadSelectedState, setToolPresetState, updateLiveBranchMismatch]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const cacheEpoch = sessionViewCacheEpoch();
+    if (!before) {
+      cancelLiveHistorySync();
+      setCheckingLiveHistory(false);
+      updateLiveBranchMismatch(false);
+    }
     if (before) {
       const base = getSessionViewSnapshot(sid, false);
       if (base && !base.historyView) setSessionViewSnapshot({ ...base, historyView: "paged" });
@@ -1152,7 +1232,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionIdRef.current !== sid || options?.signal?.aborted || !sessionHookMountedRef.current
         || generation !== presentationRef.current.generation) return;
       const chosenLeaf = d.leafId ?? leafId;
+      if (before && historyCursorRef.current !== before) return;
       if (!before) diskPreviewRef.current = null;
+      historyCursorRef.current = d.context.oldestEntryId;
+      hasEarlierMessagesRef.current = d.context.hasMore;
+      earlierTurnCountRef.current = d.context.turnsBefore ?? 0;
+      if (before) {
+        messagesRef.current = [...d.context.messages, ...messagesRef.current];
+        entryIdsRef.current = [...d.context.entryIds, ...entryIdsRef.current];
+      }
       setHistoryCursor(d.context.oldestEntryId);
       setHasEarlierMessages(d.context.hasMore);
       setEarlierTurnCount(d.context.turnsBefore ?? 0);
@@ -1165,6 +1253,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           oldestEntryId: d.context.oldestEntryId,
           hasMore: d.context.hasMore,
           turnsBefore: d.context.turnsBefore,
+          earlierPrompt: d.context.earlierPrompt,
         } : d.context;
         return before ? { ...prev, context } : {
           ...prev, context, leafId: chosenLeaf, snapshotRevision: null, diskRevision: null,
@@ -1182,7 +1271,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (base && chosenLeaf && sessionViewCacheEpoch() === cacheEpoch) {
           setSessionViewSnapshot({
             // An ordinary context read did not validate either token from the old view.
-            ...base, ...d.context, leafId: chosenLeaf, revision: null, diskRevision: undefined,
+            ...base, ...d.context, earlierPrompt: d.context.earlierPrompt, leafId: chosenLeaf, revision: null, diskRevision: undefined,
             historyView: presentationRef.current.explicitLeaf ? "branch" : undefined,
             summaryTree: undefined,
             loadedEntryIds: d.context.entryIds, turnsBefore: d.context.turnsBefore ?? 0,
@@ -1193,7 +1282,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       if (!options?.signal?.aborted) console.error("Failed to load context:", e);
     }
-  }, []);
+  }, [cancelLiveHistorySync, updateLiveBranchMismatch]);
 
   const loadTools = useCallback(async (sid: string) => {
     try {
@@ -2088,11 +2177,34 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   readIdleMessagesRef.current = readIdleMessages;
   const idleMessageReadsRef = useRef<((sid: string) => void) | null>(null);
   idleMessageReadsRef.current ??= createIdleMessageReads({
-    pendingReads: (sid) => [loadFlightsRef.current.get(sid)?.promise, loadFlightsRef.current.get(`force:${sid}`)?.promise],
+    pendingReads: (sid) => [loadFlightsRef.current.get(sid)?.promise, loadFlightsRef.current.get(`force:${sid}`)?.promise, loadFlightsRef.current.get(`attach:${sid}`)?.promise],
     read: (sid) => readIdleMessagesRef.current(sid),
     wanted: idleMessageReadWanted,
     onError: (error) => console.error("Failed to read a message sent while idle:", error),
   });
+
+  const catchUpLiveHistory = useCallback((sid: string, initial = false) => {
+    const sync = liveHistorySyncRef.current ??= { sid, runId: promptRunIdRef.current, pending: false, controller: new AbortController() };
+    const wanted = () => liveHistorySyncRef.current === sync && sessionHookMountedRef.current
+      && sessionIdRef.current === sid && endedSessionRef.current !== sid && sync.runId === promptRunIdRef.current;
+    if (sync.pending || sync.sid !== sid || !wanted()) return;
+    sync.pending = true;
+    setCheckingLiveHistory(true);
+    void (async () => {
+      let checkDisk = initial && Boolean(diskPreviewRef.current);
+      try {
+        while (wanted()) {
+          const read = loadSession(sid, false, false, { checkDisk, restoreHistory: true, afterAttach: true });
+          const version = liveTranscriptVersionRef.current;
+          await read;
+          if (liveTranscriptVersionRef.current === version) break;
+          checkDisk = false;
+        }
+      } finally {
+        sync.pending = false;
+      }
+    })();
+  }, [loadSession]);
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     if (endedSessionRef.current) return;
@@ -2132,11 +2244,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // event, so start from none: a call that ended while the stream was
           // down must not stay listed.
           setAgentPhase({ kind: "waiting_model" });
-          // A prompt can land between the warm mount's disk check and this
-          // subscription. The connection only replays the streaming reply.
+          // The stream replays current work, not the committed transcript from
+          // while we were away. Read that transcript again after attaching.
           const sid = sessionIdRef.current;
-          if (sid && diskPreviewRef.current && !optimisticUserMessageKeyRef.current) {
-            void loadSession(sid, false, false, { checkDisk: true, afterAttach: true });
+          if (sid && !optimisticUserMessageKeyRef.current && historyReadyRef.current) {
+            catchUpLiveHistory(sid, true);
           }
         }
         // Opening the stream is what resumes an idle-reaped session, so the
@@ -2239,7 +2351,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Ignore streaming events arriving after this run already finished
         // (e.g. SSE data buffered while the tab was frozen, flushed after
         // reconcile) — they would resurrect a ghost streaming bubble.
-        if (!agentRunningRef.current) break;
+        if (!agentRunningRef.current || liveBranchMismatchRef.current) break;
         // Transcript system messages (prompt and tool loadout) are filtered
         // server-side; keep them out of the chat should one arrive.
         if (isSystemMessageEvent(event)) break;
@@ -2297,7 +2409,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (isSystemMessageEvent(event)) break;
         const completed = event.message as AgentMessage | undefined;
         if (completed) liveTranscriptVersionRef.current++;
-        if (completed?.role === "user") {
+        const historySync = liveHistorySyncRef.current;
+        const needsInitialHistory = !historyReadyRef.current && promptRunIdRef.current === 0;
+        const reconcileHistory = completed && (liveBranchMismatchRef.current || historySync || needsInitialHistory);
+        if (reconcileHistory) {
+          // Do not place a newer completion after a transcript with a gap, or
+          // guess whether the next snapshot already includes it. Its persisted
+          // entry is recovered by the read following this event instead.
+          const sid = sessionIdRef.current;
+          if (sid && (needsInitialHistory || historySync) && !historySync?.pending) catchUpLiveHistory(sid);
+        } else if (completed?.role === "user") {
           // Delivered steering/follow-up messages surface here as user
           // messages. The run's initial prompt also emits one, but handleSend
           // already appended it optimistically. Consume only the still-adjacent
@@ -2323,6 +2444,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // pi's notices.* (#1265): the wrapper sends them beside the message.
           const notices = Array.isArray(event.transcriptNotices) ? event.transcriptNotices as TranscriptNotice[] : undefined;
           setMessages((prev) => [...prev, withTranscriptNotices(normalizeToolCalls(completed), notices)]);
+        }
+        if (completed) {
           if (completed.role === "toolResult") {
             const callId = (completed as ToolResultMessage).toolCallId;
             setToolClocks((prev) => withoutToolClock(prev, callId));
@@ -2482,7 +2605,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setExtensionDialogs((queue) => removeExtensionUiRequest(queue, event.id as string));
         break;
     }
-  }, [addNotice, applyLiveUsage, applyTasksSnapshot, opts.chatInputRef, cancelEventStreamGrace, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
+  }, [addNotice, applyLiveUsage, applyTasksSnapshot, opts.chatInputRef, cancelEventStreamGrace, catchUpLiveHistory, dispatch, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, refreshContextUsage, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -2521,6 +2644,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
 
     const promptRunId = promptRunIdRef.current + 1;
+    cancelLiveHistorySync();
+    setCheckingLiveHistory(false);
+    updateLiveBranchMismatch(false);
     cancelEventStreamGrace();
     rpcPromptPendingRef.current = true;
 
@@ -2659,7 +2785,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       dispatch({ type: "end" });
     }
-  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, releaseUnconfirmedSend, cancelEventStreamGrace, closeEvents, composerDraftKey, dispatch, reconcileAgentState, restoreSubmission, editEntryId, setEdit, translate]);
+  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, releaseUnconfirmedSend, cancelEventStreamGrace, cancelLiveHistorySync, closeEvents, composerDraftKey, dispatch, reconcileAgentState, restoreSubmission, editEntryId, setEdit, translate, updateLiveBranchMismatch]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (bashRunningRef.current) return;
@@ -2811,6 +2937,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (bashRunningRef.current) return false;
     const sid = sessionIdRef.current;
     if (!sid) return false;
+    cancelLiveHistorySync();
+    setCheckingLiveHistory(false);
+    updateLiveBranchMismatch(false);
     presentationRef.current = { generation: presentationRef.current.generation + 1, explicitLeaf: true, paged: false };
     diskPreviewRef.current = null;
     try {
@@ -2825,7 +2954,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to navigate:", e);
       return false;
     }
-  }, [loadSession]);
+  }, [cancelLiveHistorySync, loadSession, updateLiveBranchMismatch]);
   handleNavigateRef.current = handleNavigate;
 
   const handleLeafChange = useCallback(async (leafId: string | null) => {
@@ -3640,6 +3769,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     return () => {
       sessionHookMountedRef.current = false;
+      cancelLiveHistorySync();
       const abandonedDraftKey = isNew ? newSessionDraftKey : null;
       if (abandonedDraftKey) {
         queueMicrotask(() => {
@@ -3671,6 +3801,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             hasMore: hasEarlierMessagesRef.current,
             turnsBefore: earlierTurnCountRef.current,
             summaryTree: undefined,
+            earlierPrompt: currentData.context.earlierPrompt,
             thinkingLevel: currentData.context.thinkingLevel,
             model: currentData.context.model,
             stats: currentData.stats,
@@ -3905,7 +4036,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
     defaultModel: newSessionDefaultModel,
     savedDefaultThinkingLevel,
-    agentPhase,
+    agentPhase, canShowLiveTail: !checkingLiveHistory && !liveBranchMismatch,
     isNew,
     editEntryId,
     promptAnchorActive,

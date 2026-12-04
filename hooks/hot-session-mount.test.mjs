@@ -150,6 +150,86 @@ test("stream attachment catches a prompt committed after the warm mount's unchan
   assert.deepEqual(hook.result.entryIds, ["base", "sent"]);
 });
 
+for (const scenario of ["saved scroll", "paged gap", "message before history", "saved runtime cache", "cold mount", "sibling branch"]) {
+  test(`a warm live transcript reconciles ${scenario} without skipping committed entries`, async (t) => {
+    globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    globalThis.window = new EventTarget();
+    globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+    globalThis.cancelAnimationFrame = clearTimeout;
+    const sources = [];
+    globalThis.EventSource = class {
+      readyState = 0;
+      constructor() { sources.push(this); }
+      emit(event) { this.readyState = 1; this.onmessage?.({ data: JSON.stringify(event) }); }
+      close() { this.readyState = 2; }
+    };
+    const base = { ...context("Old visible anchor", "base"), hasMore: true };
+    const sent = user("Committed user prompt");
+    const answer = { role: "assistant", content: [{ type: "text", text: "Earlier assistant output" }], timestamp: 2 };
+    const latestEvent = { role: "assistant", content: [{ type: "text", text: "Newest assistant output" }], timestamp: 3 };
+    const sibling = scenario === "sibling branch";
+    const gap = scenario === "paged gap";
+    const cold = scenario === "cold mount";
+    const race = scenario === "message before history" || scenario === "saved runtime cache" || cold;
+    const diskRevision = scenario === "saved runtime cache" ? undefined : "disk-a";
+    const committed = { ...base, messages: [...base.messages, sent, answer], entryIds: ["base", "sent", "answer"] };
+    const withLatest = { ...committed, messages: [...committed.messages, latestEvent], entryIds: [...committed.entryIds, "latest"] };
+    const oldRead = Promise.withResolvers();
+    const requests = [];
+    let serverAdvanced = false;
+    if (!cold) setSessionViewSnapshot({ sessionId: "warm", revision: diskRevision ?? "old-runtime", diskRevision, leafId: "base", loadedEntryIds: ["base"], ...(sibling ? { historyView: "branch" } : {}), ...base });
+    t.mock.method(globalThis, "fetch", async (input) => {
+      const url = new URL(input, "http://localhost");
+      if (url.pathname === "/api/sessions/warm") {
+        requests.push(url);
+        const advanced = serverAdvanced;
+        if (race && !advanced) await oldRead.promise;
+        const snapshot = advanced ? withLatest : committed;
+        const leafId = snapshot.entryIds.at(-1);
+        return Response.json({ sessionId: "warm", leafId, snapshotRevision: `runtime-${leafId}`, diskRevision: null, preservesLeaf: !sibling,
+          context: gap ? { ...snapshot, messages: [answer], entryIds: ["answer"], oldestEntryId: "answer" } : snapshot });
+      }
+      if (url.pathname === "/api/sessions/warm/context") {
+        assert.equal(url.searchParams.get("leafId"), "answer", "gap reads are pinned to the same branch");
+        assert.equal(url.searchParams.get("before"), "answer");
+        return Response.json({ leafId: "answer", context: { ...base, messages: [...base.messages, sent], entryIds: ["base", "sent"] } });
+      }
+      if (url.pathname === "/api/sessions/warm/state") return Response.json({ running: true, state: { isStreaming: true, isPromptRunning: true } });
+      return Response.json({ success: true, data: null, modelList: [] });
+    });
+    const hook = renderHook(useAgentSession, { session: { id: "warm", cwd: "/project", path: "/warm.jsonl", name: "Warm" }, newSessionCwd: null, newSessionDraftKey: null, t: (key) => key, deferInitialScroll: !race && !sibling });
+    t.after(() => { oldRead.resolve(); hook.unmount(); clearSessionViewCache(); });
+    const flush = async () => { await settle(); hook.flush(); };
+    const source = sources.at(-1);
+    source.emit({ type: "connected", sessionId: "warm", isStreaming: true });
+    await flush();
+    if (race || sibling) {
+      serverAdvanced = true;
+      source.emit({ type: "message_end", message: latestEvent });
+      await flush();
+      assert.equal(hook.result.canShowLiveTail, cold, "defer live progress only until the initial transcript is complete and the branch is confirmed");
+      if (cold) assert.deepEqual(hook.result.entryIds, withLatest.entryIds, "the fresh read can finish without waiting for the original cold GET");
+      oldRead.resolve();
+      await flush();
+    }
+    source.emit({ type: "tool_execution_start", toolCallId: "agent-result", toolName: "get_subagent_result", args: {} });
+    await flush();
+    if (sibling) {
+      assert.deepEqual(hook.result.messages, base.messages, "a sibling branch must not receive the active branch's live messages");
+      assert.deepEqual(hook.result.entryIds, ["base"]);
+      assert.equal(hook.result.canShowLiveTail, false);
+    } else {
+      const expected = race ? withLatest : committed;
+      assert.deepEqual(hook.result.entryIds, expected.entryIds, "saved user message and earlier output are filled in before the run ends");
+      assert.deepEqual(hook.result.messages, expected.messages, "each persisted message appears once and in order");
+      assert.equal(hook.result.historyCursor, "base", "the older scroll anchor is retained");
+      assert.equal(hook.result.agentPhase?.kind, "running_tools");
+      assert.equal(hook.result.canShowLiveTail, true);
+      if (race) assert.ok(requests.length >= (cold ? 2 : 3), "an invalidated initial read is followed by a fresh one");
+    }
+  });
+}
+
 test("an explicitly selected branch paints on remount before a newer default tail arrives", async (t) => {
   globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   globalThis.window = new EventTarget();

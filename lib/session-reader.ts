@@ -813,7 +813,7 @@ export function buildSessionContext(
     entries, leafId ?? null, tail && tail > 0 ? tail : entries.length, excludeLeaf,
   );
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
-  const turnsBefore = hasMore ? countTurnsBefore(entries, sliced) : 0;
+  const pageContext = hasMore ? earlierPageContext(entries, sliced) : { turnsBefore: 0 };
 
   // Convert messages and their IDs together to keep fork/navigation targets aligned.
   const messages: AgentMessage[] = [];
@@ -832,7 +832,7 @@ export function buildSessionContext(
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
-    turnsBefore,
+    ...pageContext,
     ...getSessionSettings(entries, leafId),
   };
 }
@@ -865,14 +865,16 @@ function turnAnchorShape(entry: SessionEntry): TurnAnchorMessage | null {
  * the chat has no reply above its first message, so it shows that turn as the
  * page's leading segment, like a turn whose anchor is on the page above.
  */
-function countTurnsBefore(entries: SessionEntry[], page: SessionEntry[]): number {
+function earlierPageContext(entries: SessionEntry[], page: SessionEntry[]): Pick<SessionContext, "turnsBefore" | "earlierPrompt"> {
   const byId = new Map<string, SessionEntry>();
   for (const e of entries) byId.set(e.id, e);
   const above: TurnAnchorMessage[] = [];
+  let nearestUser: Extract<SessionEntry, { type: "message" }> | undefined;
   let current = page[0]?.parentId ? byId.get(page[0].parentId) : undefined;
   while (current) {
     const shape = turnAnchorShape(current);
     if (shape) above.push(shape);
+    if (!nearestUser && current.type === "message" && current.message.role === "user") nearestUser = current;
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
   above.reverse();
@@ -883,7 +885,21 @@ function countTurnsBefore(entries: SessionEntry[], page: SessionEntry[]): number
   for (let idx = 0; idx < onBranch.length; idx++) {
     if (onBranch[idx] && (idx < above.length || !onPage[idx - above.length])) turns++;
   }
-  return turns;
+  // Only the actual anchor of this turn qualifies. Summaries can look like
+  // users in the display projection; extension messages can start runs too.
+  const anchor = onBranch.lastIndexOf(true);
+  if (shown.length && anchor >= 0 && anchor < above.length && nearestUser?.message.role === "user"
+    && above[anchor] === nearestUser.message) {
+    const content = nearestUser.message.content;
+    let text = "";
+    if (typeof content === "string") text = content;
+    else for (const block of content) {
+      if (block.type === "text") text += (text ? "\n" : "") + block.text.slice(0, 4097);
+      if (text.length > 4096) break;
+    }
+    return { turnsBefore: turns, earlierPrompt: { entryId: nearestUser.id, text: text.length > 4096 ? text.slice(0, 4096) + "…" : text } };
+  }
+  return { turnsBefore: turns };
 }
 
 /**

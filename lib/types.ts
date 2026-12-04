@@ -399,6 +399,8 @@ export interface SessionInfo {
 }
 
 export interface SessionContext {
+  /** Display-only context for a window wholly inside an earlier user turn. */
+  earlierPrompt?: { entryId: string; text: string };
   messages: AgentMessage[];
   entryIds: string[]; // parallel to messages — the session entry id for each message
   oldestEntryId: string | null;
