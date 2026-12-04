@@ -112,10 +112,8 @@ test("subagents fold into their main session row, which carries their running, u
 });
 
 test("a deleted family's stored drafts go with it, only once the server deleted it", async () => {
-  const { deleteSessionFamily } = await jiti.import("../lib/sidebar-actions.ts");
-  // Match sidebar-actions' relative import: jiti loads a separate instance
-  // for the alias on this worktree, so it would seed a different draft map.
-  const { clearDraft, flushStoredDrafts, getDraft, setDraft } = await jiti.import("../lib/draft-store.ts");
+  const { deleteSessionFamily } = await jiti.import("@/lib/sidebar-actions");
+  const { clearDraft, flushStoredDrafts, getDraft, setDraft } = await jiti.import("@/lib/draft-store");
   const ids = ["main", "side", "worker", "other"];
   const values = new Map();
   const localStorage = {
@@ -141,7 +139,7 @@ test("a deleted family's stored drafts go with it, only once the server deleted 
       const expected = ok ? ["main", "side", "worker"] : [];
       assert.deepEqual(ids.filter((id) => getDraft(id) === null), expected);
       assert.deepEqual(ids.filter((id) => !values.has(`pi-web:draft:${id}`)), expected);
-      assert.deepEqual(deleted, ["main"]);
+      assert.deepEqual(deleted, ok ? ["main"] : []);
     }
   } finally {
     ids.forEach(clearDraft);

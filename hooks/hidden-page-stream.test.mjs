@@ -67,7 +67,7 @@ async function setup() {
     requests.push(url);
     if (url.startsWith("/api/models")) return json({ models: {}, modelList: [] });
     if (url.startsWith("/api/sessions/s1?")) {
-      return json({ filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
+      return json({ sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
     }
     if (url === "/api/sessions/s1/state") return json({ running: true, state: server.state });
     if (url === "/api/agent/s1/lease") {

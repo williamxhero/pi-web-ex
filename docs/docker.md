@@ -101,8 +101,8 @@ The mounted workspace is writable by the agent. Only mount directories you inten
 
 The Ex release workflow publishes `linux/amd64` and `linux/arm64` images to `ghcr.io/williamxhero/pi-web-ex`. The exact Git tag `v<upstream>+<fork>` maps to the image tag `<upstream>-ex.<fork>` because OCI tags cannot contain `+`. The workflow does not publish `latest` or short `major.minor` aliases. Wait for the corresponding [Ex Release](https://github.com/williamxhero/pi-web-ex/releases) before pulling the image.
 
-To run a released image instead of building one, replace the `build:` section in `compose.yaml` with:
+For this source version, use the following in place of the `build:` section in `compose.yaml` **only if** the matching Ex Release and image are available. Otherwise, build locally as shown above or use the tag of an already published Ex image.
 
 ```yaml
-    image: ghcr.io/williamxhero/pi-web-ex:0.19.0-ex.1.0.0
+    image: ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.0.0
 ```

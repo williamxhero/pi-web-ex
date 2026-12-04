@@ -68,8 +68,9 @@ test("two unnamed side tabs match the Agents list regardless of open order", () 
     useCallback: (callback) => callback,
     tabs: [],
     setAgentTabs(update) { context.tabs = update(context.tabs); },
-    setActiveFileTabId() {}, setRightPanelOpen() {},
-    isMobile: false,
+    setActiveFileTabId(id) { context.activeFileTabId = id; },
+    revealRightWorkspace() { context.revealedTabs.push(context.activeFileTabId); },
+    revealedTabs: [],
   });
   const family = [
     { id: "side-a", name: "Side chat", created: "2026-01-01", relation: { kind: "side" } },
@@ -79,6 +80,7 @@ test("two unnamed side tabs match the Agents list regardless of open order", () 
   open("side-b", sideChatTitle(family[1], "Side chat", family), true);
   open("side-a", sideChatTitle(family[0], "Side chat", family), true);
   assert.deepEqual(Array.from(context.tabs, (tab) => tab.label), ["Side chat 2", "Side chat 1"]);
+  assert.deepEqual(context.revealedTabs, ["agent:side-b", "agent:side-a"]);
 });
 
 test("a project switch still drops subagent tabs but saves the current side tabs", () => {

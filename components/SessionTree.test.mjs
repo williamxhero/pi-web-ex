@@ -552,7 +552,10 @@ test("row titles fall back from the name to the first message to the id", () => 
 test("row CSS stays flat, themed and quiet", () => {
   assert.doesNotMatch(css, /&/, "no CSS nesting");
   assert.doesNotMatch(css, /@starting-style|prefers-color-scheme/);
-  const colors = new Set((css.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).map((color) => color.toLowerCase()));
+  // The version popover isn't a row. Exempt its shadow, not its text or fills.
+  const versionCard = cssRule(".sidebar-version-card");
+  const withoutVersionShadow = css.replace(versionCard, versionCard.replace(/^\s*box-shadow:[^;]*;/m, ""));
+  const colors = new Set((withoutVersionShadow.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).map((color) => color.toLowerCase()));
   for (const color of colors) assert.ok(["#ef4444", "#0891b2", "#d97706", "#f87171", "#fff"].includes(color), `unexpected color ${color}`);
   // Three text colors: content, labels, meta (plus the accent for states,
   // the errors' --danger and the delete button's white). No mixes of their own.

@@ -752,7 +752,7 @@ test("Escape with focus in the panel gives it back to the Debug button, after th
   assert.match(button, /<button\s+ref=\{debugButtonRef\}/);
   const close = between(shellSource, "const closeDebugPanel = useCallback(", "}, []);");
   assert.match(close, /\(restoreFocus: boolean\) => \{\s*setActiveTopPanel\(\(panel\) => panel === "debug" \? null : panel\);\s*if \(restoreFocus\) requestAnimationFrame\(\(\) => focusIfLost\(document, debugButtonRef\.current\)\);/);
-  assert.match(shellSource, /import \{ focusIfLost \} from "@\/lib\/stacked-dialog";/);
+  assert.match(shellSource, /import \{[^}]*\bfocusIfLost\b[^}]*\} from "@\/lib\/stacked-dialog";/);
   assert.match(shellSource, /onClose=\{closeDebugPanel\}/);
 
   // What that frame does: focus that fell to the page goes to the button; focus put elsewhere stays.

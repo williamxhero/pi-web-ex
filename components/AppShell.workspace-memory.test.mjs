@@ -164,6 +164,7 @@ test("New restores the draft after session navigation and workspace auto-restore
       // Run the actual hook cleanup with the outgoing mount's captured draft key.
       const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey) => {
         const sessionHookMountedRef = { current: true };
+        const cancelLiveHistorySync = () => {}; // No live history request in this fixture.
         const newSessionPromotedRef = { current: false };
         const releaseUnconfirmedSendRef = { current() {} };
         const sessionIdRef = { current: null };

@@ -4,9 +4,11 @@
 
 ## 产物和版本
 
-- GitHub Release：标签是 `v{上游版本}+{fork 版本}`，如 `v0.19.0+1.0.0`。
+以下标签以当前源码版本为例，不代表对应产物已发布。
+
+- GitHub Release：标签是 `v{上游版本}+{fork 版本}`，如 `v0.21.0+1.0.0`。
 - npm tarball：同一个 Release 下的 `pi-web-ex.tgz`，包名 `@williamxhero/pi-web-ex`，安装后的 CLI 仍叫 `pi-web`。不发布到 npm registry。
-- OCI：`ghcr.io/williamxhero/pi-web-ex:0.19.0-ex.1.0.0`。Docker tag 不允许加号，所以镜像 tag 与界面版本字符串不同。
+- OCI：`ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.0.0`。Docker tag 不允许加号，所以镜像 tag 与界面版本字符串不同。
 
 ## 发布前检查
 

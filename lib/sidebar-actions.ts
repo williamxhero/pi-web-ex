@@ -17,7 +17,7 @@
  */
 
 import type { MessageKey } from "./i18n/types";
-import { clearDraft } from "./draft-store";
+import { clearDraft } from "@/lib/draft-store";
 import type { SessionFamily } from "./session-family";
 import { projectNameOf, type SidebarFamilyStatus, type SidebarProject, type SidebarRow } from "./session-tree";
 import type { SessionUiStateRequest } from "./session-ui-state-shared";
@@ -162,7 +162,7 @@ export interface ProjectSessionsDeleteOutcome {
 /**
  * Deletes one session family: the server deletes its subagent sessions with it.
  * Drafts are kept in this browser's storage: they go with their sessions, only
- * once the server deleted them. `onDeleted` hears of the root either way.
+ * once the server deleted them. `onDeleted` hears of the root on success.
  */
 export async function deleteSessionFamily(
   family: SessionFamily,
@@ -171,7 +171,8 @@ export async function deleteSessionFamily(
 ): Promise<void> {
   const session = family.root;
   const res = await fetchImpl(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-  if (res.ok) [session, ...family.subagents].forEach((member) => clearDraft(member.id));
+  if (!res.ok) return;
+  [session, ...family.subagents].forEach((member) => clearDraft(member.id));
   onDeleted?.(session.id);
 }
 

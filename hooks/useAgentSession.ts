@@ -994,6 +994,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setError(null);
       if ((d.treeFormat === "summary" || options?.checkDisk) && d.snapshotRevision && sessionViewCacheEpoch() === cacheEpoch) {
         lastCacheWriteEpoch.current = cacheEpoch;
+        // Refresh metadata without replacing a same-revision cached page with
+        // the server tail. Use the cached page, not the potentially unbounded
+        // window on screen: older pages are restored via the scroll anchor.
+        const cached = revisionUnchanged ? getSessionViewSnapshot(sid, false) : null;
+        const samePage = cached && cached.revision === d.snapshotRevision && cached.leafId === d.leafId
+          && cached.entryIds.length >= (d.context.entryIds ?? []).length ? cached : null;
+        const page = samePage ?? d.context;
         const snapshot = {
           sessionId: sid,
           revision: d.snapshotRevision,
@@ -1001,19 +1008,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           historyView: presentationRef.current.explicitLeaf ? "branch" as const : presentationRef.current.paged ? "paged" as const : undefined,
           hasBranches: d.hasBranches,
           toolNames: d.toolNames,
-          messages: d.context.messages,
-          entryIds: d.context.entryIds ?? [],
+          messages: page.messages,
+          entryIds: page.entryIds ?? [],
           leafId: d.leafId,
-          oldestEntryId: d.context.oldestEntryId,
-          hasMore: d.context.hasMore,
-          turnsBefore: d.context.turnsBefore ?? 0,
-          earlierPrompt: d.context.earlierPrompt,
+          oldestEntryId: page.oldestEntryId,
+          hasMore: page.hasMore,
+          turnsBefore: page.turnsBefore ?? 0,
+          earlierPrompt: page.earlierPrompt,
           summaryTree: undefined,
           thinkingLevel: d.context.thinkingLevel,
           model: d.context.model,
           stats: d.stats,
           totalActiveMs: d.totalActiveMs,
-          loadedEntryIds: history.entryIds ?? [],
+          loadedEntryIds: samePage?.loadedEntryIds ?? history.entryIds ?? [],
         };
         setSessionViewSnapshot(snapshot);
         if (options?.checkDisk && d.diskRevision) diskPreviewRef.current = { ...snapshot, savedAt: Date.now() };
@@ -1100,15 +1107,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Older page: prepend so scroll position stays anchored.
         setMessages((prev) => [...d.context.messages, ...prev]);
         setEntryIds((prev) => [...d.context.entryIds, ...prev]);
-        // Record the paged-in ids in the cached view so the unmount check
-        // (`snapshotCoversLoadedEntries`) keeps the wider window instead of
-        // dropping the snapshot.
+        // Track loaded IDs without storing older bodies. Scroll restoration
+        // can load the same page again, so keep each ID only once.
         const addedEntryIds = d.context.entryIds ?? [];
-        const snapshot = getSessionViewSnapshot(sid);
-        if (snapshot && addedEntryIds.length > 0) {
+        const snapshot = getSessionViewSnapshot(sid, false);
+        if (snapshot && addedEntryIds.length > 0 && sessionViewCacheEpoch() === cacheEpoch) {
           setSessionViewSnapshot({
             ...snapshot,
-            loadedEntryIds: [...addedEntryIds, ...snapshot.loadedEntryIds],
+            loadedEntryIds: [...new Set([...addedEntryIds, ...snapshot.loadedEntryIds])],
           });
         }
       } else {
