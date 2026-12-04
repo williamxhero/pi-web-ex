@@ -8,9 +8,9 @@ const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"
 
 function handleSessionDeletedBody() {
   const start = source.indexOf("  const handleSessionDeleted = useCallback");
-  const end = source.indexOf("  const handleOpenFile = useCallback", start);
+  const end = source.indexOf("\n\n  const ", start);
   assert.notEqual(start, -1, "handleSessionDeleted callback not found");
-  assert.notEqual(end, -1, "handleOpenFile callback not found after handleSessionDeleted");
+  assert.notEqual(end, -1, "end of handleSessionDeleted callback not found");
   return source.slice(start, end);
 }
 
@@ -27,6 +27,7 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     refreshBumped: false,
     forgotten: [],
     cleared: [],
+    cancelled: [],
   };
   const context = vm.createContext({
     crypto: globalThis.crypto,
@@ -40,17 +41,12 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     clearTabOpenSession() {},
     hotSessions: { forget: (id) => state.forgotten.push(id) },
     deleteSessionViewSnapshot: (id) => state.cleared.push(id),
+    cancelPendingSessionPick: (id) => state.cancelled.push(id),
     setRefreshKey: () => { state.refreshBumped = true; },
     setNewSessionDraftId: (id) => { state.newSessionDraftId = id; },
     setSelectedSession: (value) => { state.setSelectedSession.push(value); },
     setNewSessionCwd: (value) => { state.setNewSessionCwd.push(value); },
-    setSessionKey: (fn) => { state.sessionKey = fn(state.sessionKey); },
-    setBranchTree() {},
-    setBranchActiveLeafId() {},
-    setBranchSwitchLocked() {},
-    setSystemPrompt() {},
-    setSystemTools() {},
-    setSystemInfoLoading() {},
+    resetChatSelection: () => { state.sessionKey++; },
     setActiveTopPanel() {},
     useCallback: (callback) => callback,
   });
@@ -84,6 +80,7 @@ test("a delete completing after the user navigated away keeps the new chat", () 
   assert.equal(state.refreshBumped, true, "sidebar list still refreshes");
   assert.deepEqual(state.forgotten, ["gone-session"]);
   assert.deepEqual(state.cleared, ["gone-session"]);
+  assert.deepEqual(state.cancelled, ["gone-session"]);
   assert.deepEqual(state.setSelectedSession, [], "selection is untouched");
   assert.deepEqual(state.setNewSessionCwd, [], "no empty composer");
   assert.equal(state.newSessionDraftId, null);

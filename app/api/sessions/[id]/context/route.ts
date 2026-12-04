@@ -3,7 +3,6 @@ import { resolveSessionPath, openSessionManager, buildSessionContext } from "@/l
 import { getLiveRpcSession } from "@/lib/rpc-manager";
 import { readStableLatestPage } from "@/lib/session-disk-snapshot";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
-import type { SessionEntry } from "@/lib/types";
 
 export async function GET(
   req: Request,
@@ -43,12 +42,12 @@ export async function GET(
       if (!entry) return NextResponse.json({ error: "History cursor is not on this branch" }, { status: 409 });
     }
     const transcriptNotices = readSessionTranscriptNotices({
-      entries: entries as unknown as SessionEntry[],
+      entries: entries,
       cwd: sm.getHeader()?.cwd ?? "",
       leafId: branchLeafId,
       models: liveRpc?.inner.modelRuntime,
     });
-    const context = attachTranscriptNotices(buildSessionContext(entries as never, before ?? branchLeafId, {
+    const context = attachTranscriptNotices(buildSessionContext(entries, before ?? branchLeafId, {
       deferThinking,
       deferToolResultImages,
       tail,

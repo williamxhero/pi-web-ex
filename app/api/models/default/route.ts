@@ -93,7 +93,7 @@ export async function PUT(req: Request) {
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
     const available = edit.model ? await withDeferredProviderModels(services.modelRuntime).getAvailable() : [];
-    return saveDefault(async () => {
+    return await saveDefault(async () => {
       const settingsManager = SettingsManager.create(cwd, agentDir, {
         projectTrusted: services.settingsManager.isProjectTrusted(),
       });
@@ -139,7 +139,7 @@ function saveDefault(operation: () => Promise<Response>) {
 async function saveGlobalDefault(edit: DefaultPreferencesEdit) {
   try {
     const catalog = await retryLockedSettings(loadGlobalModelCatalog);
-    return saveDefault(async () => {
+    return await saveDefault(async () => {
       const settingsManager = readGlobalModelSettings();
       const { candidates, startupThinkingLevels } = await projectGlobalModelDefaults(catalog, settingsManager);
       if (edit.model) {

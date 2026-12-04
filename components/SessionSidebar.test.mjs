@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createJiti } from "jiti";
-import ts from "typescript";
-import vm from "node:vm";
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const React = await jiti.import("react");
@@ -114,25 +112,44 @@ test("subagents fold into their main session row, which carries their running, u
 });
 
 test("a deleted family's stored drafts go with it, only once the server deleted it", async () => {
-  const code = ts.transpileModule(`(${callbackBody("performDelete").replace(/^const performDelete = /, "").replace(/;\s*$/, "")})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  for (const ok of [true, false]) {
-    const cleared = [];
-    const deleted = [];
-    const performDelete = vm.runInNewContext(code, {
-      useCallback: (callback) => callback,
-      encodeURIComponent,
-      fetch: async () => ({ ok }),
-      clearDraft: (id) => cleared.push(id),
-      onSessionDeleted: (id) => deleted.push(id),
-      setConfirmDeleteRootId() {},
-      loadSessions: async () => {},
-    });
-    await performDelete({ root: session("main"), subagents: [session("side"), session("worker")] });
-    assert.deepEqual(cleared, ok ? ["main", "side", "worker"] : []);
-    assert.deepEqual(deleted, ["main"]);
+  const { deleteSessionFamily } = await jiti.import("../lib/sidebar-actions.ts");
+  // Match sidebar-actions' relative import: jiti loads a separate instance
+  // for the alias on this worktree, so it would seed a different draft map.
+  const { clearDraft, flushStoredDrafts, getDraft, setDraft } = await jiti.import("../lib/draft-store.ts");
+  const ids = ["main", "side", "worker", "other"];
+  const values = new Map();
+  const localStorage = {
+    get length() { return values.size; },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const previousWindow = globalThis.window;
+  globalThis.window = Object.assign(new EventTarget(), { localStorage });
+  try {
+    for (const ok of [true, false]) {
+      for (const id of ids) setDraft(id, { value: `draft of ${id}`, images: [] });
+      flushStoredDrafts();
+      assert.equal(values.size, ids.length);
+      const deleted = [];
+      await deleteSessionFamily(
+        { root: session("main"), subagents: [session("side"), session("worker")] },
+        async () => ({ ok }),
+        (id) => deleted.push(id),
+      );
+      const expected = ok ? ["main", "side", "worker"] : [];
+      assert.deepEqual(ids.filter((id) => getDraft(id) === null), expected);
+      assert.deepEqual(ids.filter((id) => !values.has(`pi-web:draft:${id}`)), expected);
+      assert.deepEqual(deleted, ["main"]);
+    }
+  } finally {
+    ids.forEach(clearDraft);
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
+  // The row's Delete goes through it.
+  assert.match(callbackBody("performDelete"), /await deleteSessionFamily\(family, fetch, onSessionDeleted\);/);
   // A project's Delete all sessions clears what the server says it deleted.
   assert.match(callbackBody("deleteFamilyIds"), /for \(const id of outcome\.deleted\) \{\s*clearDraft\(id\);/);
 });
@@ -210,8 +227,8 @@ function sectionKeys(html) {
 
 /** Each key's name and state, in order. */
 function keyLabels(markup) {
-  return [...markup.matchAll(/<button type="button"( disabled="")? title="([^"]+)" aria-label="\2"( aria-pressed="(true|false)")?( aria-expanded="(true|false)" aria-controls="[^"]+")? class="[^"]+"/g)]
-    .map((match) => `${match[2]}${match[1] ? " (disabled)" : ""}${match[4] ? ` pressed=${match[4]}` : ""}${match[6] ? ` expanded=${match[6]}` : ""}`);
+  return [...markup.matchAll(/<button type="button"( disabled="")? title="([^"]+)" aria-label="\2"( aria-pressed="(true|false)")?( aria-expanded="(true|false)")?( aria-controls="[^"]+")?( aria-haspopup="menu")? class="[^"]+"/g)]
+    .map((match) => `${match[2]}${match[1] ? " (disabled)" : ""}${match[4] ? ` pressed=${match[4]}` : ""}${match[6] ? ` expanded=${match[6]}` : ""}${match[8] ? " menu" : ""}`);
 }
 
 /** A rule's declarations in app/sidebar.css (its first rule for the selector). */
@@ -249,8 +266,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   assert.match(keys, /^<div class="sidebar-files-keys" role="group" aria-label="File actions">/);
   assert.deepEqual(keyLabels(keys), [
     "Open workspace terminal",
-    "Open in file manager",
-    "Upload files to project root",
+    "Upload to project root expanded=false menu",
+    "New folder",
     "Refresh file list",
     "Show ignored files pressed=false",
     "0 changed files (disabled) pressed=false",
@@ -269,23 +286,23 @@ test("below the sessions the section's header row holds the files' keys in the f
   // terminal without a handler, where the files tab leaves it out.
   assert.deepEqual(keyLabels(sectionKeys(render())), [
     "Open workspace terminal (disabled)",
-    "Open in file manager (disabled)",
-    "Upload files to project root (disabled)",
+    "Upload to project root (disabled) expanded=false menu",
+    "New folder (disabled)",
     "Refresh file list (disabled)",
     "Show ignored files (disabled) pressed=false",
     "0 changed files (disabled) pressed=false",
     "Search files (disabled) expanded=false",
   ]);
-  assert.deepEqual(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).slice(0, 3), [
+  assert.deepEqual(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).slice(0, 2), [
     "Open workspace terminal (disabled)",
-    "Open in file manager",
-    "Upload files to project root",
+    "Upload to project root expanded=false menu",
   ]);
 
   // The keys share their group's width alike, 18 to 26px each. The group
   // never shrinks under its seven keys' minimum nor grows past their
   // maximum, and its grow factor, far above the toggle's (1), gives it the
   // room the toggle's content leaves before the toggle takes any.
+  const KEY_COUNT = 7;
   const keyRule = sidebarRule(".sidebar-files-keys .sidebar-tool-button");
   assert.match(keyRule, /(?:^|\s)flex: 1 1 0;/);
   const [keyMin] = px(keyRule, "min-width");
@@ -294,7 +311,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   assert.ok(keysGroup, "the keys' group: a grow factor, no shrink, its keys' minimum and maximum");
   const [, groupGrow, minCount, groupKeyMin, maxCount, groupKeyMax] = keysGroup.map(Number);
   assert.ok(groupGrow >= 1000, "the toggle gets a fraction of a pixel until the keys are at their widest");
-  assert.deepEqual([minCount, groupKeyMin, maxCount, groupKeyMax], [7, keyMin, 7, keyMax]);
+  assert.equal(keyLabels(sectionKeys(render({ selectedCwd: "/work/alpha" }))).length, KEY_COUNT, "one key per slot");
+  assert.deepEqual([minCount, groupKeyMin, maxCount, groupKeyMax], [KEY_COUNT, keyMin, KEY_COUNT, keyMax]);
   assert.match(sidebarRule(".sidebar-files-section-toggle"), /(?:^|\s)flex: 1 1 auto;/);
 
   // The fit, added up from the CSS: the sidebar's width less its line, the
@@ -313,8 +331,8 @@ test("below the sessions the section's header row holds the files' keys in the f
   const content = (label, count = 0) => 2 * toggleInset + 12 + 3 + label + (count ? 3 + count : 0);
   const fit = (width, toggleContent) => {
     const room = width - 1 - left - right - gap;
-    const key = Math.min(keyMax, Math.max(keyMin, (room - toggleContent) / 7));
-    return { key, toggle: room - 7 * key };
+    const key = Math.min(keyMax, Math.max(keyMin, (room - toggleContent) / KEY_COUNT));
+    return { key, toggle: room - KEY_COUNT * key };
   };
   // At the default 260px the toggle keeps all of its content, the keys
   // wider than at their minimum: about 21px beside "Files · 123", 24px
@@ -322,14 +340,14 @@ test("below the sessions the section's header row holds the files' keys in the f
   const filesCount = fit(SIDEBAR_DEFAULT_WIDTH, content(34, 26));
   assert.ok(filesCount.key > keyMin && filesCount.toggle >= content(34, 26), `"Files · 123" leaves ${filesCount.key}px keys`);
   assert.ok(fit(SIDEBAR_DEFAULT_WIDTH, content(24, 14)).key >= 24);
-  // From 300px they are at their widest, whatever the label and count.
+  // From 300px they are square, at their widest, whatever the label and count.
   assert.equal(fit(300, content(34, 26)).key, keyMax);
   // At the sidebar's 180px minimum they are at their narrowest and nothing
   // overflows: the toggle keeps more than its chevron (what does not fit
   // in it wraps out of view, whole).
   const narrowest = fit(SIDEBAR_MIN_WIDTH, content(34, 26));
   assert.equal(narrowest.key, keyMin);
-  assert.ok(narrowest.toggle >= toggleMin, `${toggleMin} + ${gap} + 7 × ${keyMin} fits ${SIDEBAR_MIN_WIDTH - 1 - left - right}`);
+  assert.ok(narrowest.toggle >= toggleMin, `${toggleMin} + ${gap} + ${KEY_COUNT} × ${keyMin} fits ${SIDEBAR_MIN_WIDTH - 1 - left - right}`);
 });
 
 test("a key disabled under the focus hands it to the nearest key still enabled, the next one first", () => {
@@ -460,18 +478,9 @@ test("the running poll keeps the same Set while the running ids stay the same", 
 });
 
 test("a read or a mark in another tab reaches this one: the storage handler adopts that tab's write", async () => {
-  const { parseUnreadMarks, sameMarksOr } = await jiti.import("@/lib/unread-markers.ts");
-  const handler = between("const onStorage = (event: StorageEvent) => {", '\n    window.addEventListener("storage", onStorage);');
-  const code = ts.transpileModule(handler, {
-    compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText;
+  const { applyUnreadMarksStorageEvent } = await jiti.import("@/lib/unread-markers.ts");
   const updaters = [];
-  const onStorage = vm.runInNewContext(`${code}\nonStorage`, {
-    UNREAD_SESSIONS_STORAGE_KEY: "pi-web:unread-session-ids",
-    parseUnreadMarks,
-    sameMarksOr,
-    setUnreadMarks: (updater) => updaters.push(updater),
-  });
+  const onStorage = (event) => applyUnreadMarksStorageEvent(event, (updater) => updaters.push(updater));
   const marks = (entries) => new Map(entries);
 
   // Another key's write never touches the unread markers.

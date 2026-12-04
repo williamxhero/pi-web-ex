@@ -127,12 +127,16 @@ function evictToFit(): void {
 export function getSessionViewSnapshot(sessionId: string, touch = true): SessionViewSnapshot | null {
 	const entry = cache().get(sessionId);
 	if (!entry) return null;
-	// LRU touch on foreground access only.
 	if (touch) {
 		cache().delete(sessionId);
 		cache().set(sessionId, entry);
 	}
 	return entry.view;
+}
+
+/** The cached view without counting as a foreground use. */
+export function peekSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
+	return getSessionViewSnapshot(sessionId, false);
 }
 
 /** The default page, never an explicitly selected branch. */
