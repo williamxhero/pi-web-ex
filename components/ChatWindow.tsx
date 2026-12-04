@@ -22,7 +22,7 @@ import { DirectoryPicker } from "./DirectoryPicker";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
-import { getLoopPhase, getLoopToDoneState, isLoopToDoneStatus } from "@/lib/loop-to-done-toolbar";
+import { isLoopToDoneStatus, loopToolbarState } from "@/lib/loop-to-done-toolbar";
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
 import { phaseLabel } from "@/lib/chat-phase-label";
@@ -331,9 +331,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onOpenSettings, onDebugSnapshotReaderChange, t,
     deferInitialScroll: Boolean(pendingScrollRestore),
   });
-  const loopPhase = getLoopPhase(extensionStatuses);
-  const loopEnabled = getLoopToDoneState(extensionStatuses);
-  useEffect(() => {
+  // Use saved history or a live prompt with a committed entry id, never a
+  // draft, optimistic bubble, or system/tool-only history.
+  const hasConversation = liveUserEntryIds.size > 0 || (data?.stats
+    ? data.stats.userMessages > 0 || data.stats.assistantMessages > 0
+    : Boolean(data?.context.earlierPrompt || data?.context.messages.some(({ role }) => role === "user" || role === "assistant")));
+  const { enabled: loopEnabled, phase: loopPhase } = loopToolbarState(extensionStatuses, !loading && !error && hasConversation, toolPreset === "none");
+  useLayoutEffect(() => {
     onLoopToDoneChange?.(loopEnabled, sendToolbarCommand, loopPhase);
   }, [loopPhase, loopEnabled, onLoopToDoneChange, sendToolbarCommand]);
   const showTasksInToolbar = Boolean(onTasksChange);

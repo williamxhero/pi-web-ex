@@ -70,6 +70,22 @@ and a failed send returns the text to the composer as before. Set
 to run it without `npx playwright install chromium`. Pass a new directory path as
 an optional argument to choose where to retain the evidence.
 
+### Focused proof: auto-continue toolbar (SPEC #8 / ticket #24)
+
+```sh
+node e2e/loop-to-done-toolbar.mjs [new-evidence-directory]
+```
+
+Run in an idle checkout with Turbopack-resolvable dependencies and headless
+Chromium (`PI_WEB_TEST_CHROMIUM` can point to an installed executable). This
+standalone proof uses an isolated Pi home, saved sessions and a status-only
+extension: no models, credentials or CPA. It checks cold open, the enable-only
+unknown state, live updates and terminal phases, stale usage reads, hidden
+stream release/reconnect, mobile, Chat only, and a missing extension. It keeps
+its printed evidence directory. If dependencies are junctioned outside the
+checkout, Next may need both `outputFileTracingRoot` and `turbopack.root` set
+locally to the common ancestor of the checkout and the dependency targets.
+
 ### Full suite coverage
 
 - A 5,000-message session opens with exactly the last 50 entries, bounded

@@ -21,7 +21,9 @@ function setup() {
   const activeWrites = [];
   const requests = [];
   const context = createContext({
-    sessionHookMountedRef: { current: true }, sessionIdRef: { current: "a" }, extensionStatusEventVersion: { current: 0 },
+    sessionHookMountedRef: { current: true }, sessionIdRef: { current: "a" }, endedSessionRef: { current: null },
+    extensionStatusSync: { current: { connection: "snapshot", appliedRead: 0, changed: new Map() } },
+    extensionWidgetEventVersion: { current: 0 }, tasksEventVersion: { current: 0 },
     promptRunIdRef: { current: 1 }, contextUsageRequestIdRef: { current: 0 }, contextUsageAppliedIdRef: { current: 0 },
     agentRunningRef: { current: true }, sdkAgentActiveRef: { current: true }, rpcPromptPendingRef: { current: true },
     setContextUsage: (value) => writes.push(value),
@@ -115,6 +117,8 @@ test("only completed assistant messages trigger an immediate usage read", () => 
       event: { type: "message_end", message: { role, content: [] } },
       agentRunningRef: { current: true }, sessionIdRef: { current: "a" }, optimisticUserMessageKeyRef: { current: null },
       optimisticUserMessageRef: { current: null }, deliveredUserMessageRef: { current: null },
+      liveTranscriptVersionRef: { current: 0 }, liveHistorySyncRef: { current: null }, historyReadyRef: { current: true },
+      promptRunIdRef: { current: 1 }, liveBranchMismatchRef: { current: false }, withTranscriptNotices: (message) => message,
       isSystemMessageEvent: (event) => event.message.role === "system",
       normalizeToolCalls: (message) => message, userMessageKey: () => "user", setMessages() {}, dispatch() {}, setAgentPhase() {},
       setToolClocks() {}, withoutToolClock: (clocks) => clocks, setActiveToolResults() {},
@@ -132,6 +136,8 @@ test("each event stream connection reads usage, since connecting resumes an idle
     script.runInNewContext({
       event: { type: "connected", sessionId: sid ?? "pending", isStreaming },
       sessionIdRef: { current: sid }, sdkAgentActiveRef: { current: false }, agentRunningRef: { current: false },
+      extensionStatusSync: { current: { connection: null, appliedRead: 0, changed: new Map() } }, contextUsageRequestIdRef: { current: 0 },
+      optimisticUserMessageKeyRef: { current: null }, historyReadyRef: { current: false },
       dispatch() {}, cancelEventStreamGrace() {}, setAgentRunning() {}, setAgentPhase() {}, setToolClocks() {}, endedToolClocks: (clocks) => clocks, NO_TOOL_CLOCKS: new Map(),
       refreshContextUsage: (id) => reads.push(id),
     });

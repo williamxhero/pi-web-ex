@@ -2089,7 +2089,7 @@ export class AgentSessionWrapper {
         this.renewExtensionUiStop();
         const activeToolNames = this.inner.getActiveToolNames();
         await this.waitForExtensionsBound();
-        this.extensionStatuses.clear();
+        this.clearExtensionStatusesForReload();
         this.resetExtensionWidgetsForReload();
         this.syncProjectTrust();
         await this.inner.reload();
@@ -2370,8 +2370,26 @@ export class AgentSessionWrapper {
     pending.resolve(response);
   }
 
-  private getExtensionStatuses(): Array<{ key: string; text: string }> {
+  getExtensionStatuses(): Array<{ key: string; text: string }> {
     return Array.from(this.extensionStatuses, ([key, text]) => ({ key, text }));
+  }
+
+  private setExtensionStatus(key: string, text: string | undefined): void {
+    if (text === undefined) this.extensionStatuses.delete(key);
+    else this.extensionStatuses.set(key, text);
+    this.emit({
+      type: "extension_ui_request",
+      id: randomUUID(),
+      method: "setStatus",
+      statusKey: key,
+      statusText: text,
+    } as ExtensionUiRequest as AgentEvent);
+  }
+
+  private clearExtensionStatusesForReload(): void {
+    // A removed extension will not publish again on session_start. Clear its
+    // old keys in the stream too, now that follow-up state reads don't replace them.
+    for (const key of [...this.extensionStatuses.keys()]) this.setExtensionStatus(key, undefined);
   }
 
   private getExtensionWidgets(): ExtensionWidgetItem[] {
@@ -2821,17 +2839,7 @@ export class AgentSessionWrapper {
         } as ExtensionUiRequest as AgentEvent);
       },
       onTerminalInput: () => () => {},
-      setStatus: (key, text) => {
-        if (text === undefined) this.extensionStatuses.delete(key);
-        else this.extensionStatuses.set(key, text);
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setStatus",
-          statusKey: key,
-          statusText: text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
+      setStatus: (key, text) => this.setExtensionStatus(key, text),
       setWorkingMessage: () => {},
       setWorkingVisible: () => {},
       setWorkingIndicator: () => {},
@@ -2935,7 +2943,7 @@ export class AgentSessionWrapper {
           } as ExtensionUiRequest as AgentEvent);
           return;
         }
-        this.extensionStatuses.clear();
+        this.clearExtensionStatusesForReload();
         this.resetExtensionWidgetsForReload();
         this.syncProjectTrust();
         await this.inner.reload({

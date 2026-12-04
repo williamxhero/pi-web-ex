@@ -67,7 +67,7 @@ async function setup() {
     requests.push(url);
     if (url.startsWith("/api/models")) return json({ models: {}, modelList: [] });
     if (url.startsWith("/api/sessions/s1?")) {
-      return json({ filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
+      return json({ sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
     }
     if (url === "/api/sessions/s1/state") return json({ running: true, state: server.state });
     if (url === "/api/agent/s1/lease") {
@@ -82,7 +82,7 @@ async function setup() {
       return json({ success: true, running: server.busy, awaitingInput: server.awaitingInput, subagentsActive: server.subagentsActive });
     }
     if (url === "/api/agent/s1" && init.body) return json({ success: true, data: null });
-    if (url === "/api/agent/s1") return json({ running: true, state: server.state });
+    if (url === "/api/agent/s1") return server.usageRead ?? json({ running: true, state: server.state });
     return json({});
   };
   const ends = [];
@@ -139,6 +139,64 @@ test("a page hidden past the grace closes the idle stream and its return reopens
     assert.equal(state.reads(), reads + 1, "and reads the session it may have missed");
     assert.equal(state.sources.length, 2);
   } finally {
+    await teardown(state);
+  }
+});
+
+test("status snapshots repair a released page and a late usage reply cannot overwrite live status", async () => {
+  const state = await setup();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  const off = { key: "loop-to-done", text: "○ 自动续跑：已关闭" };
+  const other = { key: "other", text: "startup" };
+  const delayed = Promise.withResolvers();
+  try {
+    state.server.usageRead = delayed.promise;
+    await connectIdle(state, { extensionStatuses: [on, other] });
+    assert.deepEqual(state.hook.result.extensionStatuses, [on, other]);
+    const source = state.open()[0];
+    source.emit({ type: "extension_ui_request", method: "setStatus", statusKey: "other" });
+    source.emit({ type: "extension_ui_request", method: "setStatus", statusKey: on.key, statusText: off.text });
+    delayed.resolve(json({ running: true, state: { extensionStatuses: [on, other] } }));
+    await settle();
+    state.hook.flush();
+    assert.deepEqual(state.hook.result.extensionStatuses, [off]);
+
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    assert.equal(state.open().length, 0);
+    state.server.usageRead = null;
+    state.server.state.extensionStatuses = [off];
+    setVisibility("visible");
+    await settle();
+    await connectIdle(state, { extensionStatuses: [on] });
+    assert.deepEqual(state.hook.result.extensionStatuses, [on]);
+  } finally {
+    delayed.resolve(json({}));
+    await teardown(state);
+  }
+});
+
+test("legacy connections preserve status and merge fallback reads around a live removal", async () => {
+  const state = await setup();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  const other = { key: "other", text: "old" };
+  const delayed = Promise.withResolvers();
+  try {
+    await connectIdle(state, { extensionStatuses: [other] });
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    state.server.usageRead = delayed.promise;
+    setVisibility("visible");
+    await settle();
+    await connectIdle(state); // old server: no extensionStatuses on connected
+    assert.deepEqual(state.hook.result.extensionStatuses, [other]);
+    state.open()[0].emit({ type: "extension_ui_request", method: "setStatus", statusKey: "other" });
+    delayed.resolve(json({ running: true, state: { extensionStatuses: [on, other] } }));
+    await settle();
+    state.hook.flush();
+    assert.deepEqual(state.hook.result.extensionStatuses, [on]);
+  } finally {
+    delayed.resolve(json({}));
     await teardown(state);
   }
 });
