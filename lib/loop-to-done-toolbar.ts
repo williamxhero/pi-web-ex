@@ -23,17 +23,20 @@ export function getLoopToDoneState(statuses: readonly ExtensionStatusItem[]): bo
 
 export const loopPhases = ["off","task","turn","judging","sent","retry","completed","blocked","stopped"] as const;
 export type LoopPhase = typeof loopPhases[number];
-export function getLoopPhase(items: readonly ExtensionStatusItem[]) {
+function readLoopPhase(items: readonly ExtensionStatusItem[]) {
   const raw = items.find(i => i.key === STATUS_KEY + ".phase")?.text;
   if (raw && (/^retry:[1-9]\d*$/.test(raw) || loopPhases.some(p => p === raw))) return raw;
-  return getLoopToDoneState(items) === false ? "off" : undefined;
+}
+
+export function getLoopPhase(items: readonly ExtensionStatusItem[]) {
+  return readLoopPhase(items) ?? (getLoopToDoneState(items) === false ? "off" : undefined);
 }
 
 export function loopToolbarState(statuses: readonly ExtensionStatusItem[], hasConversation: boolean, chatOnly: boolean) {
   if (!hasConversation || chatOnly) return { enabled: undefined, phase: undefined };
   const enabled = getLoopToDoneState(statuses);
-  // Until the main status is confirmed, the off appearance can only send Enable.
-  return { enabled: enabled ?? false, phase: enabled === undefined ? undefined : getLoopPhase(statuses) };
+  const phase = enabled === undefined ? undefined : readLoopPhase(statuses) ?? (enabled ? undefined : "off");
+  return { enabled: enabled ?? false, phase };
 }
 
 export function isLoopToDoneStatus(item: ExtensionStatusItem): boolean {

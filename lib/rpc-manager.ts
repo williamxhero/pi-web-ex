@@ -34,6 +34,7 @@ import { skillSuggestionVisibility } from "./session-ui-state";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type {
+  ExtensionStatusItem,
   ExtensionUiRequest,
   ExtensionUiResponse,
   ExtensionWidgetItem,
@@ -2371,7 +2372,7 @@ export class AgentSessionWrapper {
     pending.resolve(response);
   }
 
-  getExtensionStatuses(): Array<{ key: string; text: string }> {
+  getExtensionStatuses(): ExtensionStatusItem[] {
     return Array.from(this.extensionStatuses, ([key, text]) => ({ key, text }));
   }
 
@@ -3523,25 +3524,21 @@ export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
   return sessions.length;
 }
 
-export function getRunningRpcSessionIds(): string[] {
+function collectRpcSessionIds(matches: (session: AgentSessionWrapper) => boolean): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
+    if (matches(session)) ids.add(session.sessionId || sessionId);
   }
   return [...ids];
 }
 
-/** Color hint for the running poll, not another source of running state. */
+export function getRunningRpcSessionIds(): string[] {
+  return collectRpcSessionIds((session) => session.isRunning());
+}
+
 export function getAutoContinueRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (!session.isRunning() || !session.isAlive?.() || session.isChatOnly?.()) continue;
-    // Wrappers surviving a hot reload may not expose extension statuses yet.
-    if (getLoopToDoneState(session.getExtensionStatuses?.() ?? []) === true) {
-      ids.add(session.sessionId || sessionId);
-    }
-  }
-  return [...ids];
+  return collectRpcSessionIds((session) => Boolean(session.isRunning() && session.isAlive?.() && !session.isChatOnly?.())
+    && getLoopToDoneState(session.getExtensionStatuses?.() ?? []) === true);
 }
 
 /**
@@ -3550,11 +3547,7 @@ export function getAutoContinueRpcSessionIds(): string[] {
  * a person from one that is still working.
  */
 export function getAwaitingInputRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isAwaitingInput()) ids.add(session.sessionId || sessionId);
-  }
-  return [...ids];
+  return collectRpcSessionIds((session) => session.isAwaitingInput());
 }
 
 /** One registered wrapper as the debug panel reads it (lib/debug-snapshot.ts). */
