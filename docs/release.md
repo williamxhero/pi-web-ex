@@ -6,13 +6,17 @@
 
 以下标签以当前源码版本为例，不代表对应产物已发布。
 
-- GitHub Release：标签是 `v{上游版本}+{fork 版本}`，如 `v0.21.0+1.0.0`。
+- GitHub Release：标签是 `v{上游版本}+{fork 版本}`，如 `v0.21.0+1.1.0`。
 - npm tarball：同一个 Release 下的 `pi-web-ex.tgz`，包名 `@williamxhero/pi-web-ex`，安装后的 CLI 仍叫 `pi-web`。不发布到 npm registry。
-- OCI：`ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.0.0`。Docker tag 不允许加号，所以镜像 tag 与界面版本字符串不同。
+- OCI：`ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.1.0`。Docker tag 不允许加号，所以镜像 tag 与界面版本字符串不同。
+
+## Ex 版本递增规则
+
+每次交付 Ex 仓库的修改，都要在同一批变更中递增 `fork-version.json`，不等到发版才改。兼容的新功能升次版本（minor），兼容的修复或其他非破坏性改动升补丁版本（patch），不兼容变更升主版本（major）。同一批变更按最高影响级别递增一次。根 `package.json` 的 `version` 跟随上游；同步上游版本不能代替 Ex 版本递增。
 
 ## 发布前检查
 
-1. 根 `package.json` 的 version 跟随上游，fork 发布仅调整 `fork-version.json`。使用 `node -p "require('./bin/ex-product').APP_VERSION"` 核对，不用 `npm version patch`。
+1. 核对 `fork-version.json` 已随本批变更递增。使用 `node -p "require('./bin/ex-product').APP_VERSION"` 核对完整版本，不用 `npm version patch`。
 2. 确认待发布的提交已在 Ex `main` 且 CI 通过。用 `git ls-remote --tags https://github.com/williamxhero/pi-web-ex.git` 排除重复 tag。生产构建与 `npm run release:pack` 在隔离目录做，不能覆盖运行中的构建。
 3. 得到发布授权后，只推送核对过的精确 tag 到 Ex remote。GitHub Actions 检查 tag 后构建包和镜像，二者成功才创建草稿、上传并公开 Release，不要把失败的草稿标成最新版。失败重试前检查是否已有草稿，不覆盖已发布资产。
 4. 发布后回读 Release tag、tarball 和镜像；隔离安装该 tarball，核对 `pi-web --version` 以及页面/更新端点响应。不要只检查 npm 包名或 tag 字面。

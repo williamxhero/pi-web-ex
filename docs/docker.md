@@ -104,5 +104,5 @@ The Ex release workflow publishes `linux/amd64` and `linux/arm64` images to `ghc
 For this source version, use the following in place of the `build:` section in `compose.yaml` **only if** the matching Ex Release and image are available. Otherwise, build locally as shown above or use the tag of an already published Ex image.
 
 ```yaml
-    image: ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.0.0
+    image: ghcr.io/williamxhero/pi-web-ex:0.21.0-ex.1.1.0
 ```
