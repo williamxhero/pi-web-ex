@@ -1107,6 +1107,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           />
         )}
         {!isEmptyNew && <>
+        {/* Keep the disclosure above the transcript, out of the horizontal minimap layout. */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {hasEarlierMessages && data?.context.earlierPrompt && !entryIds.includes(data.context.earlierPrompt.entryId) && !messages.some((message) => message.role === "user") && (
           <details className="shrink-0 border-b border-border px-4 py-1 text-xs text-text-muted" data-earlier-prompt={data.context.earlierPrompt.entryId}>
             <summary className="cursor-pointer truncate" title={data.context.earlierPrompt.text}>
@@ -1417,6 +1419,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             </div>
           </div>
+        </div>
         </div>
         {isMobile || pendingScrollRestore ? null : (
           <ChatMinimap
