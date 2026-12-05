@@ -49,7 +49,7 @@ import { DirectoryPicker } from "./DirectoryPicker";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
-import { getLoopPhase, getLoopToDoneState, isLoopToDoneStatus } from "@/lib/loop-to-done-toolbar";
+import { isLoopToDoneStatus, loopToolbarState } from "@/lib/loop-to-done-toolbar";
 import { AnsiText } from "./AnsiText";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { CustomUiKeyInput } from "./CustomUiKeyInput";
@@ -364,8 +364,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   }, [toolbarFeed, onToolbarFeed]);
 
   const {
-    data, loading, error, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    data, loading, error, hasConversation, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -412,9 +412,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   useEffect(() => {
     onBranchPreviewChange?.(previewHasBranches);
   }, [onBranchPreviewChange, previewHasBranches]);
-  const loopPhase = getLoopPhase(extensionStatuses);
-  const loopEnabled = getLoopToDoneState(extensionStatuses);
-  useEffect(() => {
+  const { enabled: loopEnabled, phase: loopPhase } = loopToolbarState(extensionStatuses, !loading && !error && hasConversation, chatOnly);
+  useLayoutEffect(() => {
     onLoopToDoneChange?.(loopEnabled, sendToolbarCommand, loopPhase);
   }, [loopPhase, loopEnabled, onLoopToDoneChange, sendToolbarCommand]);
   const showTasksInToolbar = Boolean(onTasksChange);

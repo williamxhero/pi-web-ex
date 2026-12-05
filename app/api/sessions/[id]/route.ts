@@ -22,6 +22,7 @@ import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
 import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
 import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
+import { isChatOnlyToolPolicy } from "@/lib/chat-only";
 import { deleteSessions } from "@/lib/session-delete";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 
@@ -107,6 +108,9 @@ export async function GET(
       sessionId: id, // local: lazy URLs for historical tool-result images
     }), transcriptNotices);
     perf?.span("context");
+    // Side chats display inherited turns but charge only for their own entries.
+    const hasConversation = entries.some((entry) => entry.type === "message"
+      && (entry.message.role === "user" || entry.message.role === "assistant"));
     const ownEntries = sideOwnEntries(entries);
     const totalActiveMs = computeSessionTotalActiveMs(ownEntries);
     // Cumulative usage over ALL entries, including history compacted away —
@@ -140,8 +144,9 @@ export async function GET(
       ? getUnsavedSubagentResult(header.id) ?? readSubagentRun(entries, header.id, filePath)
       : null;
     const side = !subagent && header ? readSideRelation(entries) : null;
-    const toolNames = readSubagentSessionResources(entries)?.tools
-      ?? readSessionToolSelection(entries);
+    const subagentResources = readSubagentSessionResources(entries);
+    const toolNames = subagentResources?.tools ?? readSessionToolSelection(entries);
+    const chatOnly = isChatOnlyToolPolicy(toolNames, subagentResources);
     const info = header ? (await attachSessionProjectInfo([{
       path: filePath,
       id: header.id,
@@ -184,10 +189,11 @@ export async function GET(
     const response = NextResponse.json({
       sessionId: id, filePath, info, leafId, tree,
       ...(summaryTree ? { treeFormat: "summary" as const } : {}),
-      snapshotRevision, diskRevision, context, stats, totalActiveMs,
+      snapshotRevision, diskRevision, context, hasConversation, stats, totalActiveMs,
       ...(preserveLeaf ? { preservesLeaf } : {}),
       ...(requestedLeafExists !== undefined ? { requestedLeafExists } : {}),
       ...(toolNames !== undefined ? { toolNames } : {}),
+      chatOnly,
       ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),
     }, { headers: NO_STORE });
     return perf?.attach(response) ?? response;

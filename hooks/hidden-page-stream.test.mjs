@@ -16,6 +16,8 @@ const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: 
 const { renderHook } = await import(pathToFileURL(shimPath).href);
 const { peekPageId, useAgentSession } = await jiti.import("./useAgentSession.ts");
 const { HIDDEN_PAGE_GRACE_MS } = await jiti.import("./usePageHidden.ts");
+const { loopToolbarState } = await jiti.import("../lib/loop-to-done-toolbar.ts");
+const { setSessionViewSnapshot, getSessionViewSnapshot, deleteSessionViewSnapshot } = await jiti.import("../lib/session-view-cache.ts");
 // useSessionEventStream's SESSION_LEASE_RENEW_INTERVAL_MS.
 const SESSION_LEASE_RENEW_MS = 30_000;
 const {
@@ -67,7 +69,7 @@ async function setup() {
     requests.push(url);
     if (url.startsWith("/api/models")) return json({ models: {}, modelList: [] });
     if (url.startsWith("/api/sessions/s1?")) {
-      return json({ sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
+      return server.detailRead ?? json(server.detail ?? { sessionId: "s1", filePath: "/s1.jsonl", leafId: null, tree: [], treeFormat: "summary", context: { messages: [], entryIds: [], oldestEntryId: null, hasMore: false } });
     }
     if (url === "/api/sessions/s1/state") return json({ running: true, state: server.state });
     if (url === "/api/agent/s1/lease") {
@@ -82,7 +84,7 @@ async function setup() {
       return json({ success: true, running: server.busy, awaitingInput: server.awaitingInput, subagentsActive: server.subagentsActive });
     }
     if (url === "/api/agent/s1" && init.body) return json({ success: true, data: null });
-    if (url === "/api/agent/s1") return json({ running: true, state: server.state });
+    if (url === "/api/agent/s1") return server.usageRead ?? json({ running: true, state: server.state });
     return json({});
   };
   const ends = [];
@@ -139,6 +141,134 @@ test("a page hidden past the grace closes the idle stream and its return reopens
     assert.equal(state.reads(), reads + 1, "and reads the session it may have missed");
     assert.equal(state.sources.length, 2);
   } finally {
+    await teardown(state);
+  }
+});
+
+test("status snapshots repair a released page and a late usage reply cannot overwrite live status", async () => {
+  const state = await setup();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  const off = { key: "loop-to-done", text: "○ 自动续跑：已关闭" };
+  const other = { key: "other", text: "startup" };
+  const delayed = Promise.withResolvers();
+  try {
+    state.server.usageRead = delayed.promise;
+    await connectIdle(state, { extensionStatuses: [on, other] });
+    assert.deepEqual(state.hook.result.extensionStatuses, [on, other]);
+    const source = state.open()[0];
+    source.emit({ type: "extension_ui_request", method: "setStatus", statusKey: "other" });
+    source.emit({ type: "extension_ui_request", method: "setStatus", statusKey: on.key, statusText: off.text });
+    delayed.resolve(json({ running: true, state: { extensionStatuses: [on, other] } }));
+    await settle();
+    state.hook.flush();
+    assert.deepEqual(state.hook.result.extensionStatuses, [off]);
+
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    assert.equal(state.open().length, 0);
+    state.server.usageRead = null;
+    state.server.state.extensionStatuses = [off];
+    setVisibility("visible");
+    await settle();
+    await connectIdle(state, { extensionStatuses: [on] });
+    assert.deepEqual(state.hook.result.extensionStatuses, [on]);
+  } finally {
+    delayed.resolve(json({}));
+    await teardown(state);
+  }
+});
+
+function savedBranch() {
+  const messages = [{ role: "user", content: "Saved branch conversation", timestamp: 1 }];
+  setSessionViewSnapshot({ sessionId: "s1", revision: "branch", leafId: "branch", historyView: "branch",
+    messages, entryIds: ["branch"], loadedEntryIds: ["branch"], oldestEntryId: "branch", hasMore: false,
+    toolNames: ["read"], turnsBefore: 0, thinkingLevel: "off", model: null });
+  return { sessionId: "s1", tree: [], leafId: "default", preservesLeaf: false,
+    context: { messages: [{ role: "user", content: "Default conversation", timestamp: 2 }],
+      entryIds: ["default"], oldestEntryId: "default", hasMore: false } };
+}
+
+function branchToolbar({ hook }) {
+  assert.deepEqual(hook.result.entryIds, ["branch"], "the observer stays on its chosen branch");
+  return loopToolbarState(hook.result.extensionStatuses, hook.result.hasConversation, hook.result.chatOnly).enabled;
+}
+
+test("an idle observer follows both remote Chat-only pin crossings on reconnect", async () => {
+  const detail = savedBranch();
+  const state = await setup();
+  const delayed = Promise.withResolvers();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  try {
+    await connectIdle(state, { extensionStatuses: [on] });
+    assert.equal(branchToolbar(state), true);
+
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    assert.equal(state.open().length, 0);
+    state.server.detailRead = delayed.promise;
+    setVisibility("visible");
+    await connectIdle(state, { extensionStatuses: [], toolPolicy: { toolNames: [], chatOnly: true } });
+    assert.equal(branchToolbar(state), undefined, "Chat only hides the button without waiting for history");
+    delayed.resolve(json({ ...detail, toolNames: ["read"], chatOnly: false }));
+    await settle();
+    state.hook.flush();
+    assert.equal(branchToolbar(state), undefined, "a late old detail cannot bring it back");
+    assert.equal(getSessionViewSnapshot("s1").chatOnly, true, "a warm reopen retains the new policy");
+
+    // In-place EventSource replacement (e.g. the other tab cleared the pin)
+    // does not read the transcript on an idle `connected`.
+    state.open()[0].onerror();
+    await state.tick(1_000);
+    assert.equal(state.open().length, 1);
+    await connectIdle(state, { extensionStatuses: [on], toolPolicy: { chatOnly: false } });
+    assert.equal(branchToolbar(state), true, "clearing the pin brings the button back, using the new status snapshot");
+    assert.equal(getSessionViewSnapshot("s1").chatOnly, false);
+  } finally {
+    delayed.resolve(json({}));
+    await teardown(state);
+    deleteSessionViewSnapshot("s1");
+  }
+});
+
+test("a fresh detail can update Chat only without replacing the preserved branch", async () => {
+  const detail = savedBranch();
+  const state = await setup();
+  try {
+    await connectIdle(state, { extensionStatuses: [] });
+    assert.equal(branchToolbar(state), false);
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    state.server.detail = { ...detail, chatOnly: true, toolNames: [] };
+    setVisibility("visible");
+    await connectIdle(state, { extensionStatuses: [] });
+    assert.equal(branchToolbar(state), undefined);
+  } finally {
+    await teardown(state);
+    deleteSessionViewSnapshot("s1");
+  }
+});
+
+test("legacy connections preserve status and merge fallback reads around a live removal", async () => {
+  const state = await setup();
+  const on = { key: "loop-to-done", text: "● 自动续跑：已开启" };
+  const other = { key: "other", text: "old" };
+  const delayed = Promise.withResolvers();
+  try {
+    await connectIdle(state, { extensionStatuses: [other] });
+    state.hide();
+    await state.tick(HIDDEN_PAGE_GRACE_MS);
+    state.server.usageRead = delayed.promise;
+    setVisibility("visible");
+    await settle();
+    await connectIdle(state); // old server: no extensionStatuses on connected
+    assert.deepEqual(state.hook.result.extensionStatuses, [other]);
+    state.open()[0].emit({ type: "extension_ui_request", method: "setStatus", statusKey: "other" });
+    delayed.resolve(json({ running: true, state: { extensionStatuses: [on, other] } }));
+    await settle();
+    state.hook.flush();
+    assert.deepEqual(state.hook.result.extensionStatuses, [on]);
+  } finally {
+    delayed.resolve(json({}));
     await teardown(state);
   }
 });

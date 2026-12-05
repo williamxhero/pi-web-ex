@@ -12,15 +12,17 @@ const { useExtensionUi } = await jiti.import("./useExtensionUi.ts");
 
 function setup() {
   const attention = [];
+  const stateRequestIdRef = { current: 0 };
   const hook = renderHook(useExtensionUi, {
     sessionIdRef: { current: "s1" },
+    stateRequestIdRef,
     addNotice() {},
     onAttentionNeeded: (request) => attention.push(request.id),
   });
   // A state change made outside a render shows at the next one.
   const ui = () => { hook.flush(); return hook.result; };
   const request = (fields) => ui().handleExtensionUiRequest({ type: "extension_ui_request", ...fields });
-  return { ui, request, attention };
+  return { ui, request, attention, stateRequestIdRef };
 }
 
 const dialog = (id) => ({ id, method: "confirm", title: id, message: "" });
@@ -83,18 +85,22 @@ test("a replaced runtime drops its requests and fallbacks", () => {
   assert.equal(ui().webCardFallbacks.size, 0);
 });
 
-test("a state's statuses and widgets replace what is shown; an absent field leaves it", () => {
-  const { ui, request } = setup();
-  request({ id: "s", method: "setStatus", statusKey: "build", statusText: "ok" });
+test("a connected status snapshot and live events win over state reads; widgets still hydrate separately", () => {
+  const { ui, request, stateRequestIdRef } = setup();
+  const prior = ++stateRequestIdRef.current;
+  ui().applyExtensionStatusRead([{ key: "build", text: "ok" }], prior);
   request({ id: "w", method: "setWidget", widgetKey: "w1", widgetLines: ["line"] });
   assert.deepEqual(ui().extensionStatuses, [{ key: "build", text: "ok" }]);
-  assert.equal(ui().extensionWidgets.length, 1);
-  ui().applyExtensionDisplays({ extensionStatuses: [{ key: "lint", text: "2" }] });
+  ui().extensionUiConnected([], [{ key: "lint", text: "2" }]);
   assert.deepEqual(ui().extensionStatuses, [{ key: "lint", text: "2" }]);
   assert.equal(ui().extensionWidgets.length, 1);
-  ui().applyExtensionDisplays({ extensionStatuses: null, extensionWidgets: [] });
+  request({ id: "s", method: "setStatus", statusKey: "lint", statusText: "3" });
+  ui().applyExtensionStatusRead([], ++stateRequestIdRef.current);
+  assert.deepEqual(ui().extensionStatuses, [{ key: "lint", text: "3" }]);
+  ui().applyExtensionWidgets(undefined);
+  assert.equal(ui().extensionWidgets.length, 1);
+  ui().extensionUiConnected([], []);
   assert.deepEqual(ui().extensionStatuses, []);
+  ui().applyExtensionWidgets([]);
   assert.deepEqual(ui().extensionWidgets, []);
-  ui().applyExtensionDisplays(undefined);
-  assert.deepEqual(ui().extensionStatuses, []);
 });

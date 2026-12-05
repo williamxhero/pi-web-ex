@@ -29,11 +29,11 @@ export function sanitizeExtensionStatusText(text: string): string {
     .trim();
 }
 
-function sortedStatuses(statuses: ExtensionStatusItem[]): ExtensionStatusItem[] {
+function sortedStatuses(statuses: readonly ExtensionStatusItem[]): ExtensionStatusItem[] {
   return [...statuses].sort((a, b) => a.key.localeCompare(b.key));
 }
 
-export function formatExtensionStatusLine(statuses: ExtensionStatusItem[]): string {
+export function formatExtensionStatusLine(statuses: readonly ExtensionStatusItem[]): string {
   return sortedStatuses(statuses)
     .map(({ text }) => sanitizeExtensionStatusText(text))
     .join(" ");
@@ -44,7 +44,7 @@ type StatusCell =
   | { kind: "command"; command: string; label: string };
 
 /** One cell per status, in key order. A status with nothing visible to show has no cell. */
-export function buildExtensionStatusCells(statuses: ExtensionStatusItem[]): StatusCell[] {
+export function buildExtensionStatusCells(statuses: readonly ExtensionStatusItem[]): StatusCell[] {
   const cells: StatusCell[] = [];
   for (const item of sortedStatuses(statuses)) {
     const text = sanitizeExtensionStatusText(item.text);
@@ -65,7 +65,7 @@ export function ExtensionStatusBar({
   onCommand,
   commandsDisabled = false,
 }: {
-  statuses: ExtensionStatusItem[];
+  statuses: readonly ExtensionStatusItem[];
   widgets?: ExtensionWidgetItem[];
   /** Sends the command of a `command:` status; without it those buttons stay disabled. */
   onCommand?: (command: string) => void;

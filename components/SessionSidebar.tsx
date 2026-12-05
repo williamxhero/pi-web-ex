@@ -734,7 +734,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // The session list and who runs (hooks/useSessionCatalog.ts).
   const {
     allSessions, setAllSessions, loading, sessionDetailsLoaded, error,
-    runningSessionIds, awaitingInputSessionIds, subagentsActiveSessionIds,
+    runningSessionIds, autoContinueSessionIds, awaitingInputSessionIds, subagentsActiveSessionIds,
     loadSessions, runningObservedAtRef, serverClockRef, currentSuppressedCompletionSessionIdsRef,
   } = useSessionCatalog({
     refreshKey,
@@ -2528,6 +2528,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // Until pins and archive have loaded, archived rows would flash in.
   const treeLoading = loading || !uiStateLoaded;
   const treeProps = {
+    autoContinueSessionIds,
     layout: treeLayout,
     loading: treeLoading,
     error,

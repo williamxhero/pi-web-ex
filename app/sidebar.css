@@ -532,6 +532,10 @@ a.session-tree-main {
   color: var(--accent);
 }
 
+.session-tree-meta.is-running.is-auto-continuing {
+  color: var(--ansi-green);
+}
+
 .session-tree-session:hover .session-tree-meta {
   display: none;
 }

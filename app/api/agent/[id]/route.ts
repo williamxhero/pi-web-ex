@@ -4,6 +4,7 @@ import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-ma
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { EXTENSION_REPORTED_CODE, MANAGED_RUN_CONFLICT_CODE } from "@/lib/agent-client";
 import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
+import { reconnectAgentEventStreams } from "@/lib/agent-event-stream";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -42,7 +43,12 @@ export async function POST(
       });
     }
     if (existing?.isAlive()) {
+      // Older wrappers already had a runtime status accessor, but cleared the
+      // table without broadcasting. Reconnect after an accepted legacy reload
+      // rather than weakening the snapshot or polling after modern reloads.
+      const legacyReload = body.type === "reload" && typeof existing.ui?.clearExtensionStatusesForReload !== "function";
       const result = await existing.send(body);
+      if (legacyReload) reconnectAgentEventStreams(id);
       promptAccepted = body.type === "prompt";
       return NextResponse.json({ success: true, data: result });
     }

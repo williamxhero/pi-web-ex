@@ -120,7 +120,7 @@ export class ExtensionUiHost {
   /** Custom requests a web card answers (ADR 0008), by request id. */
   private claimedCustomUis = new Map<string, CustomUiClaim>();
   private extensionUiAbortController = new AbortController();
-  readonly extensionStatuses = new Map<string, string>();
+  private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
   private activeExtensionWidgets = new Map<string, ActiveExtensionWidget>();
   private extensionWidgetGenerations = new Map<string, number>();
@@ -144,6 +144,23 @@ export class ExtensionUiHost {
 
   getExtensionStatuses(): Array<{ key: string; text: string }> {
     return Array.from(this.extensionStatuses, ([key, text]) => ({ key, text }));
+  }
+
+  private setExtensionStatus(key: string, text: string | undefined): void {
+    if (text === undefined) this.extensionStatuses.delete(key);
+    else this.extensionStatuses.set(key, text);
+    this.options.emit({
+      type: "extension_ui_request",
+      id: randomUUID(),
+      method: "setStatus",
+      statusKey: key,
+      statusText: text,
+    });
+  }
+
+  clearExtensionStatusesForReload(): void {
+    // An extension removed by reload will not publish again on session_start.
+    for (const key of [...this.extensionStatuses.keys()]) this.setExtensionStatus(key, undefined);
   }
 
   getExtensionWidgets(): ExtensionWidgetItem[] {
@@ -733,17 +750,7 @@ export class ExtensionUiHost {
         });
       },
       onTerminalInput: () => () => {},
-      setStatus: (key, text) => {
-        if (text === undefined) this.extensionStatuses.delete(key);
-        else this.extensionStatuses.set(key, text);
-        this.options.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setStatus",
-          statusKey: key,
-          statusText: text,
-        });
-      },
+      setStatus: (key, text) => this.setExtensionStatus(key, text),
       setWorkingMessage: () => {},
       setWorkingVisible: () => {},
       setWorkingIndicator: () => {},

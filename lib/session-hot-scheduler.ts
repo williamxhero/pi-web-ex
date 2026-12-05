@@ -76,6 +76,7 @@ export function createHotSessionScheduler() {
           const result = setSessionLatestSnapshot({
             ...page.context, sessionId: id, revision: page.diskRevision, diskRevision: page.diskRevision,
             leafId: page.leafId, hasBranches: page.hasBranches, toolNames: page.toolNames,
+            hasConversation: page.hasConversation,
             loadedEntryIds: page.context.entryIds, turnsBefore: page.context.turnsBefore ?? 0,
           });
           if (result === "refused") visit.refused = page.diskRevision;

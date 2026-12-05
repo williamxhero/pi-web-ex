@@ -1,6 +1,7 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { TranscriptNotice } from "./transcript-notices";
-import type { AgentMessage, ExtensionUiRequest } from "./types";
+import type { AgentMessage, ExtensionStatusItem, ExtensionUiRequest } from "./types";
+import type { SessionToolPolicy } from "./chat-only";
 
 // A session's events on both sides of its stream (`GET /api/agent/[id]/events`), as
 // discriminated unions. Types only, so client and server share them.
@@ -102,7 +103,8 @@ export type ToolExecutionEndWireEvent = {
 /** The events pi-web's server adds to pi's own. */
 export type PiWebAgentEvent =
   /** The stream's first event; the server then replays what the session still holds. */
-  | { type: "connected"; sessionId: string; isStreaming: boolean; pendingExtensionUiIds: string[] }
+  | { type: "connected"; sessionId: string; isStreaming: boolean; pendingExtensionUiIds: string[];
+      extensionStatuses?: readonly ExtensionStatusItem[]; toolPolicy?: SessionToolPolicy }
   | { type: "heartbeat" }
   /** The session could not start: the stream's last event, and the page stops reconnecting. */
   | { type: "startup_error"; errorMessage: string }

@@ -239,6 +239,24 @@ test("a running row shows the labelled spinner and cannot be archived from the r
   assert.match(html, /aria-label="More actions"/);
 });
 
+test("only the running row's own root can give its spinner the auto-continue color", () => {
+  const active = sessionRow(session("active"), { status: { running: true } });
+  const ordinary = sessionRow(session("ordinary"), { status: { running: true } });
+  ordinary.family.subagents = [session("child")];
+  const awaiting = sessionRow(session("waiting"), { status: { running: true, awaiting: true } });
+  const idle = sessionRow(session("idle"));
+  const html = render({
+    rows: [active, ordinary, awaiting, idle],
+    autoContinueSessionIds: new Set(["active", "child", "waiting", "idle"]),
+  });
+  assert.match(rowMarkup(html, active.key), /class="session-tree-meta is-running is-auto-continuing"[^>]*><svg[^>]*class="sidebar-spin"/);
+  const ordinaryRow = rowMarkup(html, ordinary.key);
+  assert.match(ordinaryRow, /class="session-tree-meta is-running"[^>]*><svg[^>]*class="sidebar-spin"/);
+  assert.doesNotMatch(rowMarkup(html, awaiting.key), /sidebar-spin|is-auto-continuing/);
+  assert.match(rowMarkup(html, awaiting.key), /class="session-tree-awaiting"/);
+  assert.doesNotMatch(rowMarkup(html, idle.key), /sidebar-spin|is-auto-continuing/);
+});
+
 test("an unread row shows the labelled unread dot", () => {
   const html = rowMarkup(render({ rows: [sessionRow(session("new"), { status: { unread: true } })] }), "session:group:new");
   assert.match(html, /<span class="session-tree-meta is-unread" title="New activity"><span class="session-tree-unread" role="img" aria-label="New session activity"><\/span><\/span>/);
@@ -531,14 +549,17 @@ test("renders the model built from a catalog with unique row keys", () => {
     moreShown: {},
     pinnedCollapsed: false,
   });
-  const html = render({ rows: model.rows });
+  const html = render({ rows: model.rows, autoContinueSessionIds: new Set(["a", "b"]) });
   const keys = renderedKeys(html);
   assert.equal(new Set(keys).size, keys.length);
   assert.deepEqual(keys, ["pinned-header", "session:pinned:b", "group:/work/app", "session:group:a", "footer-open"]);
   const familyRow = rowMarkup(html, "session:group:a");
   assert.match(familyRow, /is-selected/);
   assert.match(familyRow, /aria-label="Agent running…"/);
-  assert.match(rowMarkup(html, "session:pinned:b"), /<span class="session-tree-project">other<\/span>/);
+  assert.match(familyRow, /class="session-tree-meta is-running is-auto-continuing"/, "the idle root colors a spinner that exists because its child is running");
+  const idleRow = rowMarkup(html, "session:pinned:b");
+  assert.match(idleRow, /<span class="session-tree-project">other<\/span>/);
+  assert.doesNotMatch(idleRow, /sidebar-spin|is-auto-continuing/);
 });
 
 test("row titles fall back from the name to the first message to the id", () => {
@@ -557,11 +578,10 @@ test("row CSS stays flat, themed and quiet", () => {
   const withoutVersionShadow = css.replace(versionCard, versionCard.replace(/^\s*box-shadow:[^;]*;/m, ""));
   const colors = new Set((withoutVersionShadow.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).map((color) => color.toLowerCase()));
   for (const color of colors) assert.ok(["#ef4444", "#0891b2", "#d97706", "#f87171", "#fff"].includes(color), `unexpected color ${color}`);
-  // Three text colors: content, labels, meta (plus the accent for states,
-  // the errors' --danger and the delete button's white). No mixes of their own.
+  // Content, labels and meta, plus theme tokens for states/errors and white for delete.
   const textColors = new Set([...css.matchAll(/(?:^|[\s;{])color: ([^;]+);/g)].map((match) => match[1]));
   for (const color of textColors) {
-    assert.ok(["var(--text)", "var(--text-muted)", "var(--text-dim)", "var(--accent)", "inherit", "var(--danger)", "#fff"].includes(color), `unexpected text color ${color}`);
+    assert.ok(["var(--text)", "var(--text-muted)", "var(--text-dim)", "var(--accent)", "var(--ansi-green)", "inherit", "var(--danger)", "#fff"].includes(color), `unexpected text color ${color}`);
   }
   assert.doesNotMatch(css, /color: color-mix\(in srgb, var\(--text\)/);
 });

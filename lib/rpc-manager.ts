@@ -24,6 +24,7 @@ import type {
   SubagentSessionStatus,
 } from "./types";
 import { WebPluginHost } from "./web-plugins";
+import { getLoopToDoneState } from "./loop-to-done-toolbar";
 import {
   createSubagentExtension,
   preferPiWebSubagentExtension,
@@ -50,7 +51,7 @@ import { createSideChatToolPolicyExtension } from "./side-tool-policy";
 import { createSubagentController, getLiveSubagentStatus, getUnsavedSubagentResult } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { resolveShellTools } from "./powershell-settings";
-import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
+import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt, isChatOnlyToolPolicy, loadsExtraSessionResources } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
@@ -521,12 +522,22 @@ export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
   return sessions.length;
 }
 
-export function getRunningRpcSessionIds(): string[] {
+function collectRpcSessionIds(matches: (session: AgentSessionWrapper) => boolean): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
+    if (matches(session)) ids.add(session.sessionId || sessionId);
   }
   return [...ids];
+}
+
+export function getRunningRpcSessionIds(): string[] {
+  return collectRpcSessionIds((session) => session.isRunning());
+}
+
+export function getAutoContinueRpcSessionIds(): string[] {
+  // A root's row can already be spinning for one of its children.
+  return collectRpcSessionIds((session) => Boolean(session.isAlive?.() && !session.isChatOnly?.())
+    && getLoopToDoneState(session.getExtensionStatuses?.() ?? []) === true);
 }
 
 /**
@@ -535,11 +546,7 @@ export function getRunningRpcSessionIds(): string[] {
  * a person from one that is still working.
  */
 export function getAwaitingInputRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isAwaitingInput()) ids.add(session.sessionId || sessionId);
-  }
-  return [...ids];
+  return collectRpcSessionIds((session) => session.isAwaitingInput());
 }
 
 /** One registered wrapper as the debug panel reads it (lib/debug-snapshot.ts). */
@@ -752,10 +759,8 @@ export async function startRpcSession(
   if (!subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
     appendSessionToolSelection(sessionManager, requestedToolNames);
   }
-  const subagentLoadsResources = Boolean(
-    subagentResources?.loadExtensions || subagentResources?.loadSkills || subagentResources?.codemode || subagentResources?.mcp,
-  );
-  const chatOnly = pinnedToolNames?.length === 0 && !subagentLoadsResources;
+  const subagentLoadsResources = loadsExtraSessionResources(subagentResources);
+  const chatOnly = isChatOnlyToolPolicy(pinnedToolNames, subagentResources);
   // A side chat (ADR 0007) starts as a normal session, or as Chat only, with fewer tools.
   const isSideChat = hasSideMetadata(sessionEntries);
   if (isSideChat && !readSideRelation(sessionEntries)) throw new Error("Invalid side chat metadata");

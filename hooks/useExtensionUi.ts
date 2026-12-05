@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { stripAnsi } from "@/lib/ansi";
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
@@ -28,31 +28,32 @@ import type {
 export type ExtensionUiDialogRequest = Extract<ExtensionUiRequest, { method: "select" | "confirm" | "input" | "editor" }>;
 export type ExtensionUiCustomRequest = Extract<ExtensionUiRequest, { method: "custom" }>;
 
-/** The statuses and widgets a session state carries; an absent field leaves what is shown. */
-export interface ExtensionDisplayState {
-  extensionStatuses?: ExtensionStatusItem[] | null;
-  extensionWidgets?: ExtensionWidgetItem[] | null;
-}
-
 const isFirstNoticeShowing = createShownNotices();
 
 export interface UseExtensionUiOptions {
   /** The session the page's answers go to. */
   sessionIdRef: RefObject<string | null>;
+  /** Monotonic id of the latest session state/usage read started by the caller. */
+  stateRequestIdRef: RefObject<number>;
   addNotice: (notice: { id?: string; message: string; type?: NoticeType }) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   chatInputRef?: RefObject<{ setText(text: string): void } | null>;
 }
 
-export function useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, chatInputRef }: UseExtensionUiOptions) {
+export function useExtensionUi({ sessionIdRef, stateRequestIdRef, addNotice, onAttentionNeeded, chatInputRef }: UseExtensionUiOptions) {
   const [extensionDialogs, setExtensionDialogs] = useState<ExtensionUiDialogRequest[]>([]);
   const [extensionCustomUis, setExtensionCustomUis] = useState<ExtensionUiCustomRequest[]>([]);
   // Claimed custom requests whose web card gave up (ADR 0008): the extension's panel shows them.
   const [webCardFallbacks, setWebCardFallbacks] = useState<ReadonlySet<string>>(() => new Set());
   // Bumped when the event stream (re)connects: the session's runtime, and so its cards, may be new.
   const [webCardsRevision, setWebCardsRevision] = useState(0);
-  const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
+  const [extensionStatuses, setExtensionStatuses] = useState<readonly ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
+  const statusSync = useRef({
+    connection: null as "snapshot" | "legacy" | null,
+    appliedRead: 0,
+    changed: new Map<string, number>(),
+  });
 
   const handleExtensionUiRequest = useCallback((request: ExtensionUiRequest) => {
     if (isBlockingExtensionUiRequest(request)) onAttentionNeeded?.(request);
@@ -74,6 +75,9 @@ export function useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, cha
         break;
       }
       case "setStatus":
+        if (statusSync.current.connection !== "snapshot") {
+          statusSync.current.changed.set(request.statusKey, stateRequestIdRef.current);
+        }
         setExtensionStatuses((prev) => {
           const rest = prev.filter((item) => item.key !== request.statusKey);
           return request.statusText !== undefined
@@ -102,15 +106,20 @@ export function useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, cha
           : upsertExtensionUiRequest(queue, request));
         break;
     }
-  }, [addNotice, onAttentionNeeded, chatInputRef]);
+  }, [addNotice, onAttentionNeeded, chatInputRef, stateRequestIdRef]);
 
   /** A dialog answered here, or closed by its extension (`extension_ui_closed`). */
   const removeExtensionDialog = useCallback((id: string) => {
     setExtensionDialogs((queue) => removeExtensionUiRequest(queue, id));
   }, []);
 
-  /** The event stream (re)connected; `pendingIds` are the requests the server still holds. */
-  const extensionUiConnected = useCallback((pendingIds: readonly string[] | undefined) => {
+  /** The snapshot precedes replay; an omitted status field preserves the legacy path. */
+  const extensionUiConnected = useCallback((pendingIds?: readonly string[], statuses?: readonly ExtensionStatusItem[]) => {
+    const sync = statusSync.current;
+    sync.appliedRead = stateRequestIdRef.current;
+    sync.changed.clear();
+    sync.connection = Array.isArray(statuses) ? "snapshot" : "legacy";
+    if (sync.connection === "snapshot") setExtensionStatuses(statuses ?? []);
     setWebCardsRevision((revision) => revision + 1);
     if (pendingIds) {
       // The server replays what it still holds right after this event.
@@ -118,19 +127,36 @@ export function useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, cha
       setExtensionDialogs((queue) => retainExtensionUiRequests(queue, pending));
       setExtensionCustomUis((queue) => retainExtensionUiRequests(queue, pending));
     }
-  }, []);
+  }, [stateRequestIdRef]);
 
   /** The session's runtime was replaced: its requests will never close here. */
   const dropExtensionUiRequests = useCallback(() => {
     setExtensionDialogs([]);
     setExtensionCustomUis([]);
     setWebCardFallbacks(new Set());
+    statusSync.current = { connection: null, appliedRead: stateRequestIdRef.current, changed: new Map() };
+    setExtensionStatuses([]);
+  }, [stateRequestIdRef]);
+
+  const applyExtensionStatusRead = useCallback((items: readonly ExtensionStatusItem[] | null | undefined, requestId: number, legacyOnly = false) => {
+    const sync = statusSync.current;
+    if (!Array.isArray(items) || sync.connection === "snapshot" || requestId <= sync.appliedRead
+      || (legacyOnly && sync.connection !== "legacy")) return;
+    sync.appliedRead = requestId;
+    // In a legacy connection, a live set/removal only supersedes its own key.
+    const changed = new Set<string>();
+    for (const [key, latestReadAtEvent] of sync.changed) {
+      if (latestReadAtEvent >= requestId) changed.add(key);
+      else sync.changed.delete(key);
+    }
+    setExtensionStatuses((previous) => [
+      ...items.filter(({ key }) => !changed.has(key)),
+      ...previous.filter(({ key }) => changed.has(key)),
+    ]);
   }, []);
 
-  /** Shows the statuses and widgets a session state carries (`[]` clears them). */
-  const applyExtensionDisplays = useCallback((state: ExtensionDisplayState | null | undefined) => {
-    if (state?.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
-    if (state?.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
+  const applyExtensionWidgets = useCallback((widgets: ExtensionWidgetItem[] | null | undefined) => {
+    if (widgets !== undefined) setExtensionWidgets(widgets ?? []);
   }, []);
 
   const sendExtensionCustomInput = useCallback(async (request: ExtensionUiCustomRequest, data: string) => {
@@ -213,7 +239,8 @@ export function useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, cha
     removeExtensionDialog,
     extensionUiConnected,
     dropExtensionUiRequests,
-    applyExtensionDisplays,
+    applyExtensionStatusRead,
+    applyExtensionWidgets,
     sendExtensionCustomInput,
     answerWebCard,
     messageWebCard,

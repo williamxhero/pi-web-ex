@@ -10,6 +10,7 @@ export interface LatestSessionPage {
   diskRevision: string;
   leafId: string | null;
   hasBranches: boolean;
+  hasConversation: boolean;
   preservesLeaf?: boolean;
   requestedLeafExists?: boolean;
   context: SessionContext;

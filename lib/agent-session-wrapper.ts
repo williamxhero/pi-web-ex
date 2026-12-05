@@ -48,6 +48,7 @@ import { isNestedToolExecutionEvent, liveToolExecutionEvent, parallelToolCallIds
 import { collectStartupIssues, extensionErrorMessage, limitStartupNotices, type StartupIssue } from "./startup-issues";
 import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import { readSessionToolSelection } from "./session-tool-selection";
+import type { SessionToolPolicy } from "./chat-only";
 import { ExtensionUiHost } from "./extension-ui-host";
 import { recordSessionClosed } from "./rpc-session-lifecycle";
 
@@ -640,6 +641,16 @@ export class AgentSessionWrapper {
 
   isChatOnly(): boolean {
     return this.chatOnly;
+  }
+
+  getToolPolicy(): SessionToolPolicy {
+    const entries = this.inner.sessionManager.getEntries();
+    const toolNames = readSubagentSessionResources(entries)?.tools ?? readSessionToolSelection(entries);
+    return { toolNames, chatOnly: this.isChatOnly() };
+  }
+
+  getExtensionStatuses() {
+    return this.ui.getExtensionStatuses();
   }
 
   hasSuppressedCompletionNotifications(): boolean {
@@ -2040,7 +2051,7 @@ export class AgentSessionWrapper {
       // per-run changes again once the run ends.
       systemPrompt: this.exactSystemPrompt?.() ?? (this.inner.agent.state?.systemPrompt || this.inner.systemPrompt || ""),
       thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
-      extensionStatuses: this.ui.getExtensionStatuses(),
+      extensionStatuses: this.getExtensionStatuses(),
       extensionWidgets: this.ui.getExtensionWidgets(),
     };
   }
@@ -2181,7 +2192,7 @@ export class AgentSessionWrapper {
     this.ui.renewExtensionUiStop();
     const activeToolNames = this.inner.getActiveToolNames();
     await this.waitForExtensionsBound();
-    this.ui.extensionStatuses.clear();
+    this.ui.clearExtensionStatusesForReload();
     this.ui.resetExtensionWidgetsForReload();
     this.syncProjectTrust();
     await this.inner.reload();
@@ -2443,7 +2454,7 @@ export class AgentSessionWrapper {
           });
           return;
         }
-        this.ui.extensionStatuses.clear();
+        this.ui.clearExtensionStatusesForReload();
         this.ui.resetExtensionWidgetsForReload();
         this.syncProjectTrust();
         await this.inner.reload({

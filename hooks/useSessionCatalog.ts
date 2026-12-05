@@ -62,6 +62,7 @@ export function useSessionCatalog({ refreshKey, noteUiRevision, onSessionsLoaded
   const [sessionDetailsLoaded, setSessionDetailsLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [autoContinueSessionIds, setAutoContinueSessionIds] = useState<Set<string>>(() => new Set());
   const [awaitingInputSessionIds, setAwaitingInputSessionIds] = useState<Set<string>>(() => new Set());
   // Sessions whose subagents can still report back with a run there: not done yet (#1434).
   const [subagentsActiveSessionIds, setSubagentsActiveSessionIds] = useState<Set<string>>(() => new Set());
@@ -200,6 +201,7 @@ export function useSessionCatalog({ refreshKey, noteUiRevision, onSessionsLoaded
         const data = await res.json() as {
           sessionListVersion: number;
           runningSessionIds?: string[];
+          autoContinueSessionIds?: string[];
           awaitingInputSessionIds?: string[];
           completionNotificationSuppressedSessionIds?: string[];
           subagentsActiveSessionIds?: string[];
@@ -224,6 +226,7 @@ export function useSessionCatalog({ refreshKey, noteUiRevision, onSessionsLoaded
           if (applied || stopped || controller !== current) return;
           applied = true;
           setRunningSessionIds((previous) => sameIdsOr(previous, data.runningSessionIds ?? []));
+          setAutoContinueSessionIds((previous) => sameIdsOr(previous, data.autoContinueSessionIds ?? []));
           setAwaitingInputSessionIds((previous) => sameIdsOr(previous, data.awaitingInputSessionIds ?? []));
           setSubagentsActiveSessionIds((previous) => sameIdsOr(previous, data.subagentsActiveSessionIds ?? []));
         };
@@ -272,7 +275,7 @@ export function useSessionCatalog({ refreshKey, noteUiRevision, onSessionsLoaded
 
   return {
     allSessions, setAllSessions, loading, sessionDetailsLoaded, error,
-    runningSessionIds, awaitingInputSessionIds, subagentsActiveSessionIds,
+    runningSessionIds, autoContinueSessionIds, awaitingInputSessionIds, subagentsActiveSessionIds,
     loadSessions,
     /** When the running sets were last observed, on this page's clock (see the sidebar's markers). */
     runningObservedAtRef,

@@ -13,6 +13,7 @@
 
 import { getTurnAnchors, isHiddenCustomMessage } from "./message-display";
 import type { AgentMessage, SessionContext } from "./types";
+import type { SessionToolPolicy } from "./chat-only";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
 export interface SessionViewSnapshot {
@@ -24,7 +25,9 @@ export interface SessionViewSnapshot {
 	/** A user-chosen branch or a bounded base page for restoring older history. */
 	historyView?: "branch" | "paged";
 	hasBranches?: boolean;
+	hasConversation?: boolean;
 	toolNames?: string[];
+	chatOnly?: boolean;
 	messages: AgentMessage[];
 	entryIds: string[];
 	earlierPrompt?: SessionContext["earlierPrompt"];
@@ -233,6 +236,16 @@ export function setSessionScrollHistoryView(sessionId: string, paged: boolean): 
 	} else {
 		setSessionViewSnapshot({ ...entry.view, historyView: paged ? "paged" : undefined });
 	}
+}
+
+/** A pin applies to both cached views, without replacing the reader's history. */
+export function updateSessionViewToolPolicy(sessionId: string, policy: SessionToolPolicy): void {
+	const entry = cache().get(sessionId);
+	if (!entry) return;
+	storeEntry(sessionId, {
+		view: { ...entry.view, ...policy },
+		latest: entry.latest && { ...entry.latest, ...policy },
+	});
 }
 
 export function deleteSessionViewSnapshot(sessionId: string): void {
