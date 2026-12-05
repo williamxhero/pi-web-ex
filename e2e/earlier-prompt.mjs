@@ -13,6 +13,25 @@ export function earlierPromptEntries(message) {
 }
 
 export async function checkEarlierPrompt(page, base) {
+  // A short, folded transcript can automatically load its older prompt on mount.
+  // Keep the initial page in place until both disclosure states are checked.
+  const olderContext = `**/api/sessions/${EARLIER_PROMPT}/context?*`;
+  let releaseOlder;
+  const holdOlder = new Promise((resolve) => { releaseOlder = resolve; });
+  const holdOlderPage = async (route) => {
+    if (new URL(route.request().url()).searchParams.has("before")) await holdOlder;
+    await route.continue().catch(() => {});
+  };
+  await page.route(olderContext, holdOlderPage);
+  try {
+    await checkEarlierPromptLayout(page, base);
+  } finally {
+    releaseOlder();
+    await page.unroute(olderContext, holdOlderPage);
+  }
+}
+
+async function checkEarlierPromptLayout(page, base) {
   await page.goto(`${base}/?session=${EARLIER_PROMPT}`, { waitUntil: "domcontentloaded" });
   const prompt = page.locator("[data-earlier-prompt]");
   const summary = prompt.locator("summary");
