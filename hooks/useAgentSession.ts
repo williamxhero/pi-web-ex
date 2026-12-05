@@ -634,6 +634,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     updateSessionViewToolPolicy(sid, policy);
   }, []);
 
+  const invalidateRemoteToolReads = useCallback(() => {
+    toolChangeGeneration.current++;
+    // The panel RPCs may have reached either runtime. Retry only an active
+    // panel load; an unopened panel must not issue requests on its own.
+    pendingSystemInfoRead.current?.abort();
+  }, []);
+
   useLayoutEffect(() => {
     if (isNew && !sessionIdRef.current) setToolPresetState(getPreferredToolPreset());
   }, [isNew, setToolPresetState]);
@@ -858,7 +865,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (rebuilt) {
         if (policyGeneration === toolPolicyGeneration.current) {
           policyGeneration = ++toolPolicyGeneration.current;
-          toolChangeGeneration.current++;
+          invalidateRemoteToolReads();
         }
         closeEvents("rebuilt");
         maintainEventsConnected(sid);
@@ -901,7 +908,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (d.wrapperRebuilt && !rebuilt && policyGeneration === toolPolicyGeneration.current) {
         policyGeneration = ++toolPolicyGeneration.current;
-        toolChangeGeneration.current++;
+        invalidateRemoteToolReads();
         closeEvents("rebuilt");
         maintainEventsConnected(sid);
       }
@@ -909,7 +916,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // branch can update it. Ignore policy from reads predating a change.
       if (policyGeneration === toolPolicyGeneration.current && applyToolPolicy(d)) {
         policyGeneration = ++toolPolicyGeneration.current;
-        toolChangeGeneration.current++;
+        invalidateRemoteToolReads();
         persistToolPolicy(sid);
       }
       Object.assign(d, toolPolicyRef.current);
@@ -1087,7 +1094,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (loadFlightsRef.current.get(flightKey)?.promise === flight) loadFlightsRef.current.delete(flightKey);
     });
     return flight;
-  }, [applySessionRead, applyToolPolicy, cancelLiveHistorySync, closeEvents, loadSelectedState, maintainEventsConnected, persistToolPolicy, updateLiveBranchMismatch]);
+  }, [applySessionRead, applyToolPolicy, cancelLiveHistorySync, closeEvents, invalidateRemoteToolReads, loadSelectedState, maintainEventsConnected, persistToolPolicy, updateLiveBranchMismatch]);
   loadSessionRef.current = loadSession;
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
@@ -1791,12 +1798,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // but it must not discard live reads for the newly confirmed policy.
           toolPolicyGeneration.current++;
           if (applyToolPolicy(policy, false)) {
-            toolChangeGeneration.current++;
+            invalidateRemoteToolReads();
             persistToolPolicy(sid);
-            // The panel RPCs may already be on the replacement runtime. Retry
-            // an active load under this generation rather than accepting either
-            // ambiguous reply or fetching System info for an unopened panel.
-            pendingSystemInfoRead.current?.abort();
           }
         }
         dispatch({ type: "end" });
@@ -2160,7 +2163,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         removeExtensionDialog(event.id);
         break;
     }
-  }, [addNotice, applyExtensionStatusRead, applyLiveUsage, applyTasksSnapshot, applyToolPolicy, applyWidgetSnapshot, cancelEventStreamGrace, catchUpLiveHistory, closeEvents, dispatch, extensionUiConnected, handleExtensionUiRequest, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, opts.chatInputRef, onStreamOutput, persistToolPolicy, refreshContextUsage, removeExtensionDialog, scheduleEventStreamClose, settleUiStage, syncLiveModel]);
+  }, [addNotice, applyExtensionStatusRead, applyLiveUsage, applyTasksSnapshot, applyToolPolicy, applyWidgetSnapshot, cancelEventStreamGrace, catchUpLiveHistory, closeEvents, dispatch, extensionUiConnected, handleExtensionUiRequest, invalidateRemoteToolReads, loadSession, markPromptLanded, notifyPromptStage, onAgentEnd, onSessionEnded, onToolEnd, opts.chatInputRef, onStreamOutput, persistToolPolicy, refreshContextUsage, removeExtensionDialog, scheduleEventStreamClose, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {

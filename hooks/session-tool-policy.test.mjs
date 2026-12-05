@@ -203,6 +203,61 @@ test("a changed remote handshake retries the pending toolbar panel load", async 
   assert.equal(reads.length, 4, "a changed handshake without a pending panel load sends no panel RPCs");
 });
 
+test("foreground history retries a pending toolbar panel load before SSE confirms the policy", async (t) => {
+  const feed = createChatToolbarFeed();
+  const initialPolicy = { toolNames: ["read"], chatOnly: false };
+  const replacementPolicy = { toolNames: [], chatOnly: true };
+  const oldState = Promise.withResolvers();
+  const oldTools = Promise.withResolvers();
+  const newState = Promise.withResolvers();
+  const systemPrompt = "Replacement system prompt";
+  let history = detail(initialPolicy);
+  const reads = [];
+  const hook = await setup(t, initialPolicy, undefined, ({ type }, signal) => {
+    if (type === "navigate_tree") return command({});
+    reads.push({ type, signal });
+    if (reads.length === 1) return new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      oldState.promise.then(resolve);
+    });
+    if (reads.length === 2) return oldTools.promise;
+    return type === "get_state" ? newState.promise : command([]);
+  }, (systemTools) => feed.set({ systemTools }), () => history, feed);
+  t.after(() => {
+    oldState.resolve(command({ systemPrompt }));
+    oldTools.resolve(command(tools));
+    newState.resolve(command({ systemPrompt }));
+  });
+  const panelReads = () => reads.map(({ type }) => type);
+  assert.deepEqual(panelReads(), []);
+  assert.equal(hook.result.chatOnly, false);
+  feed.loadSystemInfo();
+  assert.deepEqual(panelReads(), ["get_state", "get_tools"]);
+
+  history = detail(replacementPolicy);
+  assert.equal(await hook.result.handleNavigate("u"), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  hook.flush();
+  assert.equal(hook.result.chatOnly, true, "the history response updated policy before any handshake");
+  const readsBeforeHandshake = panelReads();
+
+  hook.sources.at(-1).emit({ type: "connected", sessionId: id, isStreaming: false,
+    extensionStatuses: [], toolPolicy: replacementPolicy });
+  // The initial RPCs can already be served by the replacement wrapper, even
+  // though the pending request pair is superseded once history comes back.
+  oldState.resolve(command({ systemPrompt }));
+  oldTools.resolve(command([]));
+  newState.resolve(command({ systemPrompt }));
+  await new Promise((resolve) => setImmediate(resolve));
+  hook.flush();
+  assert.equal(feed.getState().systemPrompt, systemPrompt, "the policy race did not swallow the panel result");
+  assert.deepEqual(feed.getState().systemTools, []);
+  assert.equal(feed.getState().systemInfoLoading, false);
+  assert.deepEqual(readsBeforeHandshake, ["get_state", "get_tools", "get_state", "get_tools"], "history already retried the pending panel load");
+  assert.ok(reads.slice(0, 2).every(({ signal }) => signal.aborted));
+  assert.deepEqual(panelReads(), readsBeforeHandshake, "the matching handshake did not retry the replacement load");
+});
+
 test("an empty profile that loads extensions is not Chat only", async (t) => {
   const profile = await setup(t, { toolNames: [], chatOnly: false }, { kind: "subagent" });
   assert.equal(toolbar(profile), false);
