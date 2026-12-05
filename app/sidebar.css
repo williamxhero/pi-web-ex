@@ -533,7 +533,7 @@ a.session-tree-main {
 }
 
 .session-tree-meta.is-running.is-auto-continuing {
-  color: var(--ansi-green);
+  color: var(--success);
 }
 
 .session-tree-session:hover .session-tree-meta {

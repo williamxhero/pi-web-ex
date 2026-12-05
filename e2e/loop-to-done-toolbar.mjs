@@ -143,7 +143,7 @@ await withAcceptanceCleanup(async () => {
   }, { timeout: 90_000 }).toBe(true);
   const executablePath = process.env.PI_WEB_TEST_CHROMIUM || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.CHROME_EXECUTABLE_PATH;
   browser = await chromium.launch({ headless: true, executablePath, args: ['--disable-background-networking'] });
-  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+  const context = await browser.newContext({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
   await context.route((url) => url.origin !== origin, (route) => route.abort());
   await context.addInitScript(() => {
     // Headless tabs don't reliably hide each other. Drive the real page's
@@ -227,11 +227,15 @@ await withAcceptanceCleanup(async () => {
       swatch.style.color = `var(${token})`;
       return getComputedStyle(swatch).color;
     };
-    const colors = { blue: resolveColor('--accent'), green: resolveColor('--ansi-green') };
+    const colors = { blue: resolveColor('--accent'), green: resolveColor('--success') };
     swatch.remove();
     return colors;
   });
   assert.notEqual(palette.blue, palette.green);
+  for (const [color, channel] of [['blue', 2], ['green', 1]]) {
+    const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(palette[color])?.slice(1).map(Number);
+    assert.ok(rgb && rgb.every((value, i) => i === channel || value < rgb[channel]), `${color} token must resolve to ${color}, got ${palette[color]}`);
+  }
   const expectStroke = async (id, color) => {
     await expect(spinner(id)).toBeVisible({ timeout: 12_000 });
     await expect(spinner(id).locator('path')).toHaveCSS('stroke', color, { timeout: 8_000 });

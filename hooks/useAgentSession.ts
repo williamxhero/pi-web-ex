@@ -449,6 +449,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const toolPolicyGeneration = useRef(0);
   const toolChangeGeneration = useRef(0);
   const toolChangePending = useRef(false);
+  const pendingSystemInfoRead = useRef<AbortController | null>(null);
   const agentRunningRef = useRef(false);
   const sdkAgentActiveRef = useRef(false);
   const rpcPromptPendingRef = useRef(false);
@@ -1179,11 +1180,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [cancelLiveHistorySync, updateLiveBranchMismatch]);
 
-  const loadTools = useCallback(async (sid: string) => {
+  const loadTools = useCallback(async (sid: string, signal?: AbortSignal) => {
     const generation = toolChangeGeneration.current;
     try {
-      const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
-      if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid
+      const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" }, { signal });
+      if (!tools || signal?.aborted || !sessionHookMountedRef.current || sessionIdRef.current !== sid
         || generation !== toolChangeGeneration.current) return null;
       const policy = toolPolicyRef.current;
       const livePreset = getPresetFromTools(tools);
@@ -1192,7 +1193,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       onSystemToolsChange?.(tools);
       return tools;
     } catch (e) {
-      console.error("Failed to load tools:", e);
+      if (!signal?.aborted) console.error("Failed to load tools:", e);
       return null;
     }
   }, [onSystemToolsChange, setToolPresetState]);
@@ -1284,15 +1285,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const loadSystemInfo = useCallback(async () => {
     const sid = sessionIdRef.current ?? await ensureNewSession();
     if (!sid) return;
-    const generation = toolChangeGeneration.current;
-    const [state] = await Promise.all([
-      sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" }),
-      loadTools(sid),
-    ]);
-    if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || generation !== toolChangeGeneration.current) return;
-    syncLiveModel(state);
-    setSystemPrompt(state.systemPrompt ?? "");
+    const current = () => sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid;
+    while (current()) {
+      const generation = toolChangeGeneration.current;
+      const read = new AbortController();
+      pendingSystemInfoRead.current = read;
+      try {
+        const [state] = await Promise.all([
+          sendAgentCommand<AgentStateResponse>(sid, { type: "get_state" }, { signal: read.signal }),
+          loadTools(sid, read.signal),
+        ]);
+        if (read.signal.aborted) continue;
+        if (current() && generation === toolChangeGeneration.current) {
+          syncLiveModel(state);
+          setSystemPrompt(state.systemPrompt ?? "");
+        }
+        return;
+      } catch (e) {
+        if (!read.signal.aborted) throw e;
+      } finally {
+        if (pendingSystemInfoRead.current === read) pendingSystemInfoRead.current = null;
+      }
+    }
   }, [ensureNewSession, loadTools, syncLiveModel]);
+
+  useEffect(() => () => pendingSystemInfoRead.current?.abort(), []);
 
   const replaceSlashCommands = useCallback((commands: SlashCommandInfo[]) => {
     slashCommandsRef.current = commands;
@@ -1759,6 +1776,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // The owner leaves the session (a fresh composer, or the tab closes) and this view
         // unmounts; until then nothing reconnects, which would start the runtime again.
         endedSessionRef.current = sid;
+        pendingSystemInfoRead.current?.abort();
         cancelEventStreamGrace();
         closeEvents();
         deleteSessionViewSnapshot(sid);
@@ -1775,6 +1793,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (applyToolPolicy(policy, false)) {
             toolChangeGeneration.current++;
             persistToolPolicy(sid);
+            // The panel RPCs may already be on the replacement runtime. Retry
+            // an active load under this generation rather than accepting either
+            // ambiguous reply or fetching System info for an unopened panel.
+            pendingSystemInfoRead.current?.abort();
           }
         }
         dispatch({ type: "end" });

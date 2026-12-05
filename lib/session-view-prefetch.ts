@@ -23,7 +23,9 @@ export interface SessionViewRead {
   snapshotRevision?: string | null;
   diskRevision?: string | null;
   hasBranches?: boolean;
+  hasConversation?: boolean;
   toolNames?: string[];
+  chatOnly?: boolean;
   treeFormat?: "summary";
   tree: unknown;
   leafId: string | null;
@@ -59,7 +61,9 @@ export function snapshotOfSessionRead(sessionId: string, read: SessionViewRead):
     // summary revision (which can also describe a live wrapper).
     diskRevision: read.diskRevision ?? undefined,
     hasBranches: read.hasBranches,
+    hasConversation: read.hasConversation,
     toolNames: read.toolNames,
+    chatOnly: read.chatOnly,
     messages: read.context.messages,
     entryIds,
     earlierPrompt: read.context.earlierPrompt,

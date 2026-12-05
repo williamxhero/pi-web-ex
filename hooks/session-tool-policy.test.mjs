@@ -42,7 +42,7 @@ async function setup(t, policy, relation, onCommand = () => undefined, onSystemT
     if (pathname === `/api/sessions/${id}`) return Response.json(getDetail());
     if (pathname === `/api/sessions/${id}/state`) { loaded.resolve(); return Response.json({ running: false }); }
     if (pathname === `/api/agent/${id}` && init?.body) {
-      return onCommand(JSON.parse(init.body)) ?? command(null);
+      return onCommand(JSON.parse(init.body), init.signal) ?? command(null);
     }
     return Response.json({ modelList: [] });
   });
@@ -163,6 +163,44 @@ test("a System panel read started before a pin change cannot replace the new Sys
   await new Promise((resolve) => setImmediate(resolve));
   hook.flush();
   assert.equal(feed.getState().systemPrompt, "New System prompt");
+});
+
+test("a changed remote handshake retries the pending toolbar panel load", async (t) => {
+  const feed = createChatToolbarFeed();
+  const reads = [];
+  const firstTools = Promise.withResolvers();
+  const replacement = { get_state: { systemPrompt: "Replacement system prompt" }, get_tools: [] };
+  const hook = await setup(t, { toolNames: ["read"], chatOnly: false }, undefined, ({ type }, signal) => {
+    reads.push(type);
+    // The replacement wrapper already serves RPC, but its connected event
+    // has not reached the observing tab. Hold the initial panel load in transit.
+    if (reads.length === 1) return new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    if (reads.length === 2) return firstTools.promise;
+    return command(replacement[type]);
+  }, (systemTools) => feed.set({ systemTools }), undefined, feed);
+  assert.deepEqual(reads, [], "idle mount did not request either panel");
+  feed.loadSystemInfo();
+  assert.deepEqual(reads, ["get_state", "get_tools"]);
+  assert.equal(feed.getState().systemInfoLoading, true);
+  hook.sources.at(-1).emit({ type: "connected", sessionId: id, isStreaming: false,
+    extensionStatuses: [], toolPolicy: { toolNames: [], chatOnly: true } });
+  await new Promise((resolve) => setImmediate(resolve));
+  hook.flush();
+  assert.deepEqual(reads, ["get_state", "get_tools", "get_state", "get_tools"]);
+  assert.equal(feed.getState().systemPrompt, replacement.get_state.systemPrompt);
+  assert.deepEqual(feed.getState().systemTools, replacement.get_tools);
+  assert.equal(feed.getState().systemInfoLoading, false);
+
+  // A superseded reply can still arrive after cancellation. It must not win.
+  firstTools.resolve(command(tools));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(feed.getState().systemTools, replacement.get_tools);
+
+  hook.sources.at(-1).emit({ type: "connected", sessionId: id, isStreaming: false,
+    extensionStatuses: [], toolPolicy: { toolNames: ["read"], chatOnly: false } });
+  assert.equal(reads.length, 4, "a changed handshake without a pending panel load sends no panel RPCs");
 });
 
 test("an empty profile that loads extensions is not Chat only", async (t) => {
