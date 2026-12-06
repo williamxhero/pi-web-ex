@@ -1327,6 +1327,7 @@ export function createSubagentController(
     if (!wrapper?.isAlive()) return;
     const manager = wrapper.inner.sessionManager;
     const evidence = takeProjectCommandRun(manager);
+    if (getUnsavedSubagentResult(sessionId)) return;
     const entries = manager.getEntries();
     const run = readSubagentRun(entries, sessionId, wrapper.sessionFile);
     if (!run || (run.status !== "running" && run.status !== "queued")) return;

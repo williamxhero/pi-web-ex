@@ -17,6 +17,7 @@ import { sessionReferencesAsMentions } from "./session-reference-block";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { isSubagentLifecycleEntry, readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
+import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED, PROJECT_COMMAND_OUTCOME } from "./project-command-evidence";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
@@ -145,7 +146,7 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   return undefined;
 }
 
-function readSessionRelationEntries(filePath: string): SessionEntry[] {
+async function readSessionRelationEntries(filePath: string): Promise<SessionEntry[]> {
   const prefixEntries = parseSessionEntries(
     readBoundedLines(filePath, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES).slice(1),
   );
@@ -154,20 +155,33 @@ function readSessionRelationEntries(filePath: string): SessionEntry[] {
   ));
   if (!isSubagent) return prefixEntries;
 
-  let bytes = SESSION_RESULT_MAX_BYTES;
-  let tail = parseSessionEntries(readBoundedTailLines(filePath, bytes));
-  if (!tail.some(isSubagentLifecycleEntry)) {
-    // A large result line or an unfinished run can fill the tail window.
-    // Grow only on a miss, up to the existing per-file session cache budget.
-    const limit = Math.min(sessionFileStats(filePath)?.bytes ?? 0, SM_CACHE_LIMITS.maxFileBytes);
-    while (bytes < limit) {
-      bytes = Math.min(bytes * 2, limit);
-      const lines = readBoundedTailLines(filePath, bytes);
-      tail = parseSessionEntries(lines.filter((line) => /"customType"\s*:\s*"pi-web:(?:subagent|project-command)/.test(line)));
-      if (tail.some(isSubagentLifecycleEntry)) break;
+  const tail = parseSessionEntries(readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES));
+  if (tail.some(isSubagentLifecycleEntry)) return [...prefixEntries, ...tail];
+
+  // Keep the latest lifecycle, the latest valid outcome per key since then, and any
+  // durable cleanup warning. A resumed run supersedes the previous run's outcomes.
+  let lifecycle: SessionEntry | undefined;
+  let cleanup: SessionEntry | undefined;
+  const outcomes = new Map<string, SessionEntry>();
+  await scanSessionLines(filePath, (line) => {
+    for (const entry of parseSessionEntries([line.toString("utf8")])) {
+      if (entry.type !== "custom") continue;
+      if (isSubagentLifecycleEntry(entry)) {
+        lifecycle = entry;
+        outcomes.clear();
+        if (isRecord(entry.data) && entry.data.processCleanupUnconfirmed === true) {
+          cleanup = { ...entry, customType: PROJECT_COMMAND_CLEANUP_UNCONFIRMED, data: undefined };
+        }
+      } else if (entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED) {
+        cleanup = entry;
+      } else if (entry.customType === PROJECT_COMMAND_OUTCOME && isRecord(entry.data)) {
+        const { key, failed } = entry.data;
+        if (typeof key === "string" && typeof failed === "boolean") outcomes.set(key, entry);
+      }
     }
-  }
-  return [...prefixEntries, ...tail];
+    return undefined;
+  }, (prefix) => /^\s*\{\s*"type"\s*:\s*"custom"\s*,\s*"customType"\s*:\s*"pi-web:(?:subagent-|project-command-)/.test(prefix.toString("utf8")));
+  return [...prefixEntries, ...(cleanup && cleanup !== lifecycle ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
 }
 
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
@@ -203,6 +217,7 @@ export function mergeSessionLists(
 
 type ScannedSubagent = Extract<SessionInfo["relation"], { kind: "subagent" }>;
 type ScannedSide = NonNullable<ReturnType<typeof readSideRelation>>;
+type ScannedRelations = { subagent: ScannedSubagent | null; side: ScannedSide | null };
 
 /**
  * A subagent's run or a side chat's parent, read from its file, per scanned
@@ -211,35 +226,35 @@ type ScannedSide = NonNullable<ReturnType<typeof readSideRelation>>;
  * key: every list rebuild re-read ~140 subagent files synchronously (~36 ms of
  * blocked event loop) though only the session that just ran had changed.
  */
-const scannedSubagentRuns = new WeakMap<ScannedSessionInfo, { subagent: ScannedSubagent | null; side: ScannedSide | null }>();
+const scannedSubagentRuns = new WeakMap<ScannedSessionInfo, Promise<ScannedRelations>>();
 
-function resolveScannedSessionRelation(
+async function resolveScannedSessionRelation(
   scanned: ScannedSessionInfo,
   pathToId: Map<string, string>,
-): { originSessionId?: string; subagent: ScannedSubagent | null; side: ScannedSide | null } {
+): Promise<{ originSessionId?: string; subagent: ScannedSubagent | null; side: ScannedSide | null }> {
   const originSessionId = scanned.parentSessionPath
     ? pathToId.get(sessionPathKey(scanned.parentSessionPath))
     : undefined;
   if (!scanned.parentSessionPath) return { originSessionId, subagent: null, side: null };
 
-  const cached = scannedSubagentRuns.get(scanned);
-  if (cached !== undefined) return { originSessionId, ...cached };
-  try {
-    const relationEntries = readSessionRelationEntries(scanned.path);
-    const run = readSubagentRun(relationEntries, scanned.id, scanned.path);
-    const subagent: ScannedSubagent | null = run ? {
-      kind: "subagent", parentSessionId: run.parentSessionId, profile: run.profile, description: run.description,
-      status: run.status, ...subagentResultSummary(run),
-      ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
-    } : null;
-    const side = subagent ? null : readSideRelation(relationEntries);
-    const resolved = { subagent, side };
-    scannedSubagentRuns.set(scanned, resolved);
-    return { originSessionId, ...resolved };
-  } catch {
-    // Malformed or concurrently removed session: read it again next time.
-    return { originSessionId, subagent: null, side: null };
+  let pending = scannedSubagentRuns.get(scanned);
+  if (!pending) {
+    pending = readSessionRelationEntries(scanned.path).then((relationEntries) => {
+      const run = readSubagentRun(relationEntries, scanned.id, scanned.path);
+      const subagent: ScannedSubagent | null = run ? {
+        kind: "subagent", parentSessionId: run.parentSessionId, profile: run.profile, description: run.description,
+        status: run.status, ...subagentResultSummary(run),
+        ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
+      } : null;
+      return { subagent, side: subagent ? null : readSideRelation(relationEntries) };
+    }).catch(() => {
+      // Malformed or concurrently removed session: read it again next time.
+      scannedSubagentRuns.delete(scanned);
+      return { subagent: null, side: null };
+    });
+    scannedSubagentRuns.set(scanned, pending);
   }
+  return { originSessionId, ...await pending };
 }
 
 /**
@@ -259,12 +274,12 @@ export function catalogFirstMessage(text: string): string {
   return display.slice(0, last >= 0xd800 && last <= 0xdbff ? CATALOG_FIRST_MESSAGE_MAX - 1 : CATALOG_FIRST_MESSAGE_MAX);
 }
 
-function mapScannedSession(
+async function mapScannedSession(
   scanned: ScannedSessionInfo,
   pathToId: Map<string, string>,
-): SessionInfo {
+): Promise<SessionInfo> {
   cacheSessionPath(scanned.id, scanned.path);
-  const { originSessionId, subagent, side } = resolveScannedSessionRelation(scanned, pathToId);
+  const { originSessionId, subagent, side } = await resolveScannedSessionRelation(scanned, pathToId);
   const detailsPending = scanned.detailsPending === true;
   return {
     path: scanned.path,
@@ -295,7 +310,9 @@ function mapScannedSession(
 async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
-  return attachSessionProjectInfo(scanned.map((session) => mapScannedSession(session, pathToId)));
+  const sessions: SessionInfo[] = [];
+  for (const row of scanned) sessions.push(await mapScannedSession(row, pathToId));
+  return attachSessionProjectInfo(sessions);
 }
 
 /**
@@ -721,13 +738,22 @@ export async function readSessionEntry(filePath: string, entryId: string): Promi
   if (!header || (header.version ?? 1) < CURRENT_SESSION_VERSION) {
     return openSessionManager(filePath).getEntry(entryId) as SessionEntry | undefined;
   }
-  return scanSessionEntry(filePath, entryId);
+  // Other lines can contain this literal too (parentId, targetId, text). The parse decides.
+  const needle = Buffer.from(JSON.stringify(entryId));
+  return scanSessionLines(filePath, (line) => matchSessionEntryLine(line, needle, entryId));
 }
 
-async function scanSessionEntry(filePath: string, entryId: string): Promise<SessionEntry | undefined> {
-  // pi writes each entry with JSON.stringify, so its id appears as exactly this literal. Other
-  // lines may hold it too (a child's parentId, a label's targetId, text): the parse decides.
-  const needle = Buffer.from(JSON.stringify(entryId));
+async function scanSessionLines<T>(
+  filePath: string,
+  visit: (line: Buffer) => T | undefined,
+  matchesPrefix?: (prefix: Buffer) => boolean,
+): Promise<T | undefined> {
+  // Pi serializes host custom entries with type and customType first. Check that
+  // prefix before carrying a line across chunks so huge transcript lines cost one chunk.
+  const prefixBytes = 256;
+  const prefix = matchesPrefix && Buffer.allocUnsafe(prefixBytes);
+  let prefixLength = 0;
+  let keep: boolean | undefined;
   const handle = await open(filePath, "r");
   try {
     const chunk = Buffer.allocUnsafe(SESSION_ENTRY_SCAN_CHUNK_BYTES);
@@ -737,28 +763,39 @@ async function scanSessionEntry(filePath: string, entryId: string): Promise<Sess
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       const data = chunk.subarray(0, bytesRead);
-      let lineStart = 0;
-      for (let newline = data.indexOf(0x0a); newline !== -1; newline = data.indexOf(0x0a, lineStart)) {
-        const entry = matchSessionEntryLine(pending, data.subarray(lineStart, newline), needle, entryId);
-        if (entry) return entry;
+      for (let start = 0; start < data.length;) {
+        const newline = data.indexOf(0x0a, start);
+        const piece = data.subarray(start, newline < 0 ? data.length : newline);
+        if (prefix && matchesPrefix && keep === undefined) {
+          prefixLength += piece.copy(prefix, prefixLength, 0, Math.min(piece.length, prefixBytes - prefixLength));
+          if (prefixLength === prefixBytes || newline >= 0) {
+            keep = matchesPrefix(prefix.subarray(0, prefixLength));
+            if (!keep) pending = [];
+          }
+        }
+        if (newline < 0) {
+          if (keep !== false) pending.push(Buffer.from(piece));
+          break;
+        }
+        if (keep !== false) {
+          const match = visit(pending.length ? Buffer.concat([...pending, piece]) : piece);
+          if (match !== undefined) return match;
+        }
         pending = [];
-        lineStart = newline + 1;
+        prefixLength = 0;
+        keep = undefined;
+        start = newline + 1;
       }
-      if (lineStart < data.length) pending.push(Buffer.from(data.subarray(lineStart)));
     }
-    return matchSessionEntryLine(pending, Buffer.alloc(0), needle, entryId);
+    if (pending.length && (!prefix || !matchesPrefix || (keep ?? matchesPrefix(prefix.subarray(0, prefixLength))))) {
+      return visit(Buffer.concat(pending));
+    }
   } finally {
     await handle.close();
   }
 }
 
-function matchSessionEntryLine(
-  pending: readonly Buffer[],
-  rest: Buffer,
-  needle: Buffer,
-  entryId: string,
-): SessionEntry | undefined {
-  const line = pending.length === 0 ? rest : Buffer.concat([...pending, rest]);
+function matchSessionEntryLine(line: Buffer, needle: Buffer, entryId: string): SessionEntry | undefined {
   if (line.indexOf(needle) === -1) return undefined;
   try {
     // Malformed lines are skipped, as pi's loader skips them.
