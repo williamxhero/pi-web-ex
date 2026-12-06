@@ -34,6 +34,7 @@ import {
   readSubagentParentSessionId,
   readSubagentRun,
   subagentResultSummary,
+  subagentRowResultSummary,
   readSubagentSessionResources,
   settleOrphanedSubagentStatus,
   configuredPackageRoots,
@@ -422,11 +423,11 @@ function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefine
 type SubagentRelation = Extract<SessionInfo["relation"], { kind: "subagent" }>;
 
 /** Apply process-local evidence per response. Cached rows keep the persisted snapshot. */
-export function subagentDisplayRelation(sessionId: string, relation: SubagentRelation): SubagentRelation {
+export function subagentDisplayRelation(sessionId: string, relation: SubagentRelation, summaryOnly = false): SubagentRelation {
   const current = getLiveSubagentRun(sessionId) ?? getUnsavedSubagentResult(sessionId);
   const status = current?.status ?? (getRegistry().get(sessionId)?.isRunning() ? "running" : settleOrphanedSubagentStatus(relation.status));
   if (!current) return status === relation.status ? relation : { ...relation, status };
-  const { reportStatus, commandDiagnostics } = subagentResultSummary(current);
+  const { reportStatus, commandDiagnostics } = summaryOnly ? subagentRowResultSummary(current) : subagentResultSummary(current);
   return {
     ...relation,
     status,
@@ -439,7 +440,7 @@ export function subagentDisplayRelation(sessionId: string, relation: SubagentRel
 export function withSubagentDisplayStatus(sessions: SessionInfo[]): SessionInfo[] {
   return sessions.map((session) => {
     if (session.relation?.kind !== "subagent") return session;
-    const relation = subagentDisplayRelation(session.id, session.relation);
+    const relation = subagentDisplayRelation(session.id, session.relation, true);
     return relation === session.relation ? session : { ...session, relation };
   });
 }
@@ -462,12 +463,12 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
     const firstUserMessage = messages.find((entry) => entry.message.role === "user");
     const sessionFile = manager.getSessionFile() ?? session.sessionFile;
     const persisted = Boolean(sessionFile && existsSync(sessionFile));
-    const subagent = readSubagentRun(entries, header?.id ?? session.sessionId, sessionFile ?? "");
-    const side = subagent ? null : readSideRelation(entries);
-
     // An ensure_session call creates an idle, empty runtime while the composer
     // loads commands. Do not leak it into history before a prompt is accepted.
     if (!persisted && !options.includeTransient && (!session.isRunning() || !firstUserMessage)) continue;
+
+    const subagent = readSubagentRun(entries, header?.id ?? session.sessionId, sessionFile ?? "", { summaryOnly: true });
+    const side = subagent ? null : readSideRelation(entries);
 
     const created = header?.timestamp
       ?? entries[0]?.timestamp
@@ -496,7 +497,8 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
           profile: subagent.profile,
           description: subagent.description,
           status: session.isRunning() ? "running" as const : subagent.status,
-          ...subagentResultSummary(subagent),
+          ...(subagent.reportStatus ? { reportStatus: subagent.reportStatus } : {}),
+          ...(subagent.commandDiagnostics?.length ? { commandDiagnostics: subagent.commandDiagnostics } : {}),
           ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}),
         },
       } : side ? {

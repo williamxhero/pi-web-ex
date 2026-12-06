@@ -1037,11 +1037,37 @@ export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSumma
   };
 }
 
+// Catalogue rows cannot walk a large in-memory report on every request. The
+// writer records report status only when it has text. For legacy rows, sample
+// both ends, where trimming ordinarily finds text, within a fixed budget.
+function rowReportStatus(result: unknown, status: unknown): SubagentReportStatus | undefined {
+  if (typeof result !== "string") return undefined;
+  const known = status === "finished" || status === "interrupted" || status === "unknown" ? status : undefined;
+  const edgeChars = 4096;
+  if (result.length <= 2 * edgeChars) return result.trim() ? known ?? "unknown" : undefined;
+  if (known) return known;
+  return result.slice(0, edgeChars).trim() || result.slice(-edgeChars).trim() ? "unknown" : undefined;
+}
+
+export function subagentRowResultSummary(run: SubagentRunInfo): SubagentResultSummary {
+  return {
+    reportStatus: rowReportStatus(run.result, run.reportStatus),
+    commandDiagnostics: run.commandDiagnostics?.length ? run.commandDiagnostics : undefined,
+  };
+}
+
 export function isSubagentLifecycleEntry(entry: SessionEntry): boolean {
   return entry.type === "custom" && (entry.customType === SUBAGENT_RESULT_TYPE || entry.customType === SUBAGENT_STATUS_TYPE);
 }
 
-export function readSubagentRun(entries: readonly SessionEntry[], sessionId: string, sessionPath: string): SubagentRunInfo | null {
+export function isSubagentCleanupWarning(entry: SessionEntry): boolean {
+  return entry.type === "custom" && (entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED ||
+    (isSubagentLifecycleEntry(entry) && isRecord(entry.data) && entry.data.processCleanupUnconfirmed === true));
+}
+
+export function readSubagentRun(
+  entries: readonly SessionEntry[], sessionId: string, sessionPath: string, options: { summaryOnly?: boolean } = {},
+): SubagentRunInfo | null {
   const data = subagentMetadataData(entries);
   if (!data) return null;
   const lifecycleIndex = entries.findLastIndex(isSubagentLifecycleEntry);
@@ -1050,8 +1076,11 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
     ? lifecycleEntry
     : undefined;
   const result = resultEntry?.type === "custom" && isRecord(resultEntry.data) ? resultEntry.data : undefined;
-  const reportStatus = result?.reportStatus === "finished" || result?.reportStatus === "interrupted"
-    ? result.reportStatus : "unknown";
+  const reportStatus = options.summaryOnly
+    ? rowReportStatus(result?.result, result?.reportStatus)
+    : typeof result?.result === "string" && result.result.trim()
+      ? result.reportStatus === "finished" || result.reportStatus === "interrupted" ? result.reportStatus : "unknown"
+      : undefined;
   const diagnostics = Array.isArray(result?.commandDiagnostics)
     ? result.commandDiagnostics.filter(isRecord).map(readProjectCommandDiagnostic) : [];
   const statusEntry = lifecycleEntry?.type === "custom" && lifecycleEntry.customType === SUBAGENT_STATUS_TYPE
@@ -1064,11 +1093,7 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
       ? statusData.status
       : "interrupted";
   // Process cleanup has no automatic confirmation on retry or resume. The original warning remains applicable.
-  const cleanupUnconfirmed = entries.some((entry) => entry.type === "custom" && (
-    entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED ||
-    ((entry.customType === SUBAGENT_RESULT_TYPE || entry.customType === SUBAGENT_STATUS_TYPE) &&
-      isRecord(entry.data) && entry.data.processCleanupUnconfirmed === true)
-  ));
+  const cleanupUnconfirmed = entries.some(isSubagentCleanupWarning);
   return {
     sessionId,
     sessionPath,
@@ -1081,8 +1106,8 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
     status: persistedStatus,
     createdAt: typeof data.createdAt === "string" ? data.createdAt : "",
     ...(result && typeof result.completedAt === "string" ? { completedAt: result.completedAt } : {}),
-    ...(result && typeof result.result === "string" ? { result: result.result } : {}),
-    ...(result && typeof result.result === "string" && result.result.trim() ? { reportStatus } : {}),
+    ...(!options.summaryOnly && typeof result?.result === "string" ? { result: result.result } : {}),
+    ...(reportStatus ? { reportStatus } : {}),
     ...(statusData?.version === 1 && (persistedStatus === "queued" || persistedStatus === "running")
       ? projectCommandDiagnostics(readProjectCommandOutcomes(entries, lifecycleIndex + 1))
       : diagnostics.length ? { commandDiagnostics: diagnostics } : {}),

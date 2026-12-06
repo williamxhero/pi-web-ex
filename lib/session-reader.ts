@@ -16,7 +16,7 @@ import { skillExpansionToCommand } from "./slash-display";
 import { sessionReferencesAsMentions } from "./session-reference-block";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { resolveProject, type ProjectInfo } from "./worktree";
-import { isSubagentLifecycleEntry, readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
+import { isSubagentCleanupWarning, isSubagentLifecycleEntry, readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
 import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED, PROJECT_COMMAND_OUTCOME } from "./project-command-evidence";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
@@ -73,14 +73,14 @@ function readBoundedLines(filePath: string, maxBytes: number, maxLines: number):
   }
 }
 
-function readBoundedTailLines(filePath: string, maxBytes: number): string[] {
+function readBoundedTailLines(filePath: string, maxBytes: number): { lines: string[]; complete: boolean } {
   const fd = openSync(filePath, "r");
   try {
     const fileSize = fstatSync(fd).size;
     const start = Math.max(0, fileSize - maxBytes);
     const buffer = Buffer.allocUnsafe(fileSize - start);
     const bytesRead = readSync(fd, buffer, 0, buffer.length, start);
-    if (bytesRead === 0) return [];
+    if (bytesRead === 0) return { lines: [], complete: start === 0 };
 
     const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
     if (start > 0) {
@@ -89,7 +89,7 @@ function readBoundedTailLines(filePath: string, maxBytes: number): string[] {
       if (previousByte[0] !== 0x0a) lines.shift();
     }
     if (lines.at(-1) === "") lines.pop();
-    return lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line);
+    return { lines: lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line), complete: start === 0 };
   } finally {
     closeSync(fd);
   }
@@ -135,7 +135,7 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   if (!filePath) return undefined;
   let lines: string[];
   try {
-    lines = readBoundedTailLines(filePath, SESSION_TAIL_PROBE_MAX_BYTES);
+    ({ lines } = readBoundedTailLines(filePath, SESSION_TAIL_PROBE_MAX_BYTES));
   } catch {
     return undefined;
   }
@@ -147,18 +147,23 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   return undefined;
 }
 
-async function readSessionRelationEntries(filePath: string): Promise<SessionEntry[]> {
+function probeSessionRelation(filePath: string): { prefixEntries: SessionEntry[]; tail: SessionEntry[]; historyPending: boolean } {
   const prefixEntries = parseSessionEntries(
     readBoundedLines(filePath, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES).slice(1),
   );
-  const isSubagent = prefixEntries.some((entry) => (
-    entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE
-  ));
-  if (!isSubagent) return prefixEntries;
+  if (!prefixEntries.some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE)) {
+    return { prefixEntries, tail: [], historyPending: false };
+  }
 
-  const tail = parseSessionEntries(readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES));
-  if (tail.some(isSubagentLifecycleEntry)) return [...prefixEntries, ...tail];
+  const { lines, complete } = readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES);
+  const tail = parseSessionEntries(lines);
+  // A recent lifecycle does not supersede older cleanup warnings. A partial
+  // tail can settle the relation only when it proves both facts.
+  const historyPending = !complete && !(tail.some(isSubagentLifecycleEntry) && tail.some(isSubagentCleanupWarning));
+  return { prefixEntries, tail, historyPending };
+}
 
+async function scanSessionRelationHistory(filePath: string): Promise<SessionEntry[]> {
   // Keep the latest lifecycle, the latest valid outcome per key since then, and any
   // durable cleanup warning. A resumed run supersedes the previous run's outcomes.
   let lifecycle: SessionEntry | undefined;
@@ -178,7 +183,7 @@ async function readSessionRelationEntries(filePath: string): Promise<SessionEntr
       };
     },
   });
-  return [...prefixEntries, ...(cleanup && cleanup !== lifecycle ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
+  return [...(cleanup ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
 
   function foldRelationLine(line: string) {
     for (const entry of parseSessionEntries([line])) {
@@ -186,7 +191,7 @@ async function readSessionRelationEntries(filePath: string): Promise<SessionEntr
       if (isSubagentLifecycleEntry(entry)) {
         lifecycle = entry;
         outcomes.clear();
-        if (isRecord(entry.data) && entry.data.processCleanupUnconfirmed === true) {
+        if (isSubagentCleanupWarning(entry)) {
           cleanup = { ...entry, customType: PROJECT_COMMAND_CLEANUP_UNCONFIRMED, data: undefined };
         }
       } else if (entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED) {
@@ -241,35 +246,49 @@ type ScannedRelations = { subagent: ScannedSubagent | null; side: ScannedSide | 
  * key: every list rebuild re-read ~140 subagent files synchronously (~36 ms of
  * blocked event loop) though only the session that just ran had changed.
  */
-const scannedSubagentRuns = new WeakMap<ScannedSessionInfo, Promise<ScannedRelations>>();
+const scannedRelations = new WeakMap<ScannedSessionInfo, ScannedRelations | Promise<ScannedRelations>>();
+
+function buildScannedRelations(scanned: ScannedSessionInfo, entries: SessionEntry[]): ScannedRelations {
+  const run = readSubagentRun(entries, scanned.id, scanned.path);
+  const subagent: ScannedSubagent | null = run ? {
+    kind: "subagent", parentSessionId: run.parentSessionId, profile: run.profile, description: run.description,
+    status: run.status, ...subagentResultSummary(run),
+    ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
+  } : null;
+  return { subagent, side: subagent ? null : readSideRelation(entries) };
+}
 
 async function resolveScannedSessionRelation(
   scanned: ScannedSessionInfo,
-  pathToId: Map<string, string>,
-): Promise<{ originSessionId?: string; subagent: ScannedSubagent | null; side: ScannedSide | null }> {
-  const originSessionId = scanned.parentSessionPath
-    ? pathToId.get(sessionPathKey(scanned.parentSessionPath))
-    : undefined;
-  if (!scanned.parentSessionPath) return { originSessionId, subagent: null, side: null };
+  deferHistory: boolean,
+): Promise<ScannedRelations & { historyPending?: true }> {
+  const empty = { subagent: null, side: null };
+  if (!scanned.parentSessionPath) return empty;
 
-  let pending = scannedSubagentRuns.get(scanned);
-  if (!pending) {
-    pending = readSessionRelationEntries(scanned.path).then((relationEntries) => {
-      const run = readSubagentRun(relationEntries, scanned.id, scanned.path);
-      const subagent: ScannedSubagent | null = run ? {
-        kind: "subagent", parentSessionId: run.parentSessionId, profile: run.profile, description: run.description,
-        status: run.status, ...subagentResultSummary(run),
-        ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
-      } : null;
-      return { subagent, side: subagent ? null : readSideRelation(relationEntries) };
-    }).catch(() => {
-      // Malformed or concurrently removed session: read it again next time.
-      scannedSubagentRuns.delete(scanned);
-      return { subagent: null, side: null };
+  const cached = scannedRelations.get(scanned);
+  if (cached && (!(cached instanceof Promise) || !deferHistory)) return cached;
+
+  try {
+    const { prefixEntries, tail, historyPending } = probeSessionRelation(scanned.path);
+    if (!historyPending || deferHistory) {
+      const relation = buildScannedRelations(scanned, [...prefixEntries, ...tail]);
+      if (historyPending) return { ...relation, historyPending: true };
+      if (!cached) scannedRelations.set(scanned, relation);
+      return relation;
+    }
+
+    const pending = scanSessionRelationHistory(scanned.path).then((history) => {
+      const relation = buildScannedRelations(scanned, [...prefixEntries, ...history]);
+      scannedRelations.set(scanned, relation);
+      return relation;
     });
-    scannedSubagentRuns.set(scanned, pending);
+    scannedRelations.set(scanned, pending);
+    return await pending;
+  } catch {
+    // Malformed or concurrently removed session: read it again next time.
+    if (!cached) scannedRelations.delete(scanned);
+    return empty;
   }
-  return { originSessionId, ...await pending };
 }
 
 /**
@@ -292,10 +311,15 @@ export function catalogFirstMessage(text: string): string {
 async function mapScannedSession(
   scanned: ScannedSessionInfo,
   pathToId: Map<string, string>,
+  deferHistory: boolean,
 ): Promise<SessionInfo> {
   cacheSessionPath(scanned.id, scanned.path);
-  const { originSessionId, subagent, side } = await resolveScannedSessionRelation(scanned, pathToId);
+  const originSessionId = scanned.parentSessionPath
+    ? pathToId.get(sessionPathKey(scanned.parentSessionPath))
+    : undefined;
+  const { subagent, side, historyPending } = await resolveScannedSessionRelation(scanned, deferHistory);
   const detailsPending = scanned.detailsPending === true;
+  const hydrate = detailsPending || historyPending;
   return {
     path: scanned.path,
     id: scanned.id,
@@ -318,15 +342,15 @@ async function mapScannedSession(
           ? { relation: { kind: "fork" as const, ...(originSessionId ? { originSessionId } : {}) } }
           : {}),
     transient: false,
-    ...(detailsPending ? { detailsPending: true } : {}),
+    ...(hydrate ? { detailsPending: true } : {}),
   };
 }
 
-async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
+async function buildSessionList(scanned: ScannedSessionInfo[], deferHistory = false): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
   const sessions: SessionInfo[] = [];
-  for (const row of scanned) sessions.push(await mapScannedSession(row, pathToId));
+  for (const row of scanned) sessions.push(await mapScannedSession(row, pathToId, deferHistory));
   return attachSessionProjectInfo(sessions);
 }
 
@@ -347,11 +371,11 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
 
 /**
  * Return a cheap catalogue for the first paint. Changed files contribute only
- * header/stat metadata; a normal listAllSessions() call hydrates the exact
- * counts, names, and first messages afterwards.
+ * header/stat metadata and bounded relations. A normal listAllSessions()
+ * call hydrates exact transcript details and any pending relation history.
  */
 export async function listSessionSummaries(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental({ deferDetails: true }));
+  return buildSessionList(await listSessionsIncremental({ deferDetails: true }), true);
 }
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
