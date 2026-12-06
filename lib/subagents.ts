@@ -1037,13 +1037,24 @@ export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSumma
   };
 }
 
-// Current writers record status only when they have text. Check legacy text
-// within a fixed budget. Past it, even whitespace at both edges cannot rule
-// out text in the middle, so catalogue rows conservatively show unknown.
+// Current writers record status only when they have text. For oversized
+// legacy strings, inspect 8192 code units across the start, center and end.
+// Text entirely between those samples is only visible to full-text readers.
+const LEGACY_REPORT_SCAN_LIMIT = 8192;
+
+function hasLegacyReportText(result: string): boolean {
+  if (result.length <= LEGACY_REPORT_SCAN_LIMIT) return /\S/u.test(result);
+  const quarter = LEGACY_REPORT_SCAN_LIMIT / 4;
+  const middle = Math.floor(result.length / 2);
+  return /\S/u.test(result.slice(0, quarter)) ||
+    /\S/u.test(result.slice(middle - quarter, middle + quarter)) ||
+    /\S/u.test(result.slice(-quarter));
+}
+
 function rowReportStatus(result: unknown, status: unknown): SubagentReportStatus | undefined {
   if (typeof result !== "string" || !result.length) return undefined;
   if (status === "finished" || status === "interrupted" || status === "unknown") return status;
-  return result.length > 8192 || result.trim() ? "unknown" : undefined;
+  return hasLegacyReportText(result) ? "unknown" : undefined;
 }
 
 export function subagentRowResultSummary(run: SubagentRunInfo): SubagentResultSummary {
