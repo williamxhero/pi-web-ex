@@ -50,7 +50,7 @@ import {
   preferUserBashExtension,
   preferUserPowerShellExtension,
 } from "./project-command-env";
-import { beginProjectCommandRun, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED, PROJECT_COMMAND_OUTCOME, type ProjectCommandOutcome } from "./project-command-evidence";
+import { beginProjectCommandRun, readProjectCommandDiagnostic, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED, PROJECT_COMMAND_OUTCOME, type ProjectCommandDiagnostic, type ProjectCommandOutcome } from "./project-command-evidence";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
 import { SubagentQueue } from "./subagent-queue";
 import { addWorktree, removeWorktree } from "./worktree";
@@ -176,26 +176,19 @@ function unconfirmedCleanup(entries: readonly RunEntry[], from: number): { proce
     : {};
 }
 
-function managedCommandFailure(entries: readonly RunEntry[], from: number, live?: ReadonlyMap<string, ProjectCommandOutcome>): string | undefined {
-  if (live) {
-    const failed = [...live.values()].findLast((outcome) => outcome.failed);
-    return failed && projectCommandFailureText(failed.exitCode);
+function commandDiagnostics(entries: readonly RunEntry[], from: number, live?: ReadonlyMap<string, ProjectCommandOutcome>): Pick<SubagentRunInfo, "commandDiagnostics"> {
+  const outcomes = new Map<string, ProjectCommandOutcome>();
+  if (!live) {
+    for (const entry of entries.slice(from)) {
+      if (entry?.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !entry.data || typeof entry.data !== "object") continue;
+      const { key, failed } = entry.data as Partial<ProjectCommandOutcome>;
+      if (typeof key !== "string" || typeof failed !== "boolean") continue;
+      outcomes.set(key, { key, failed, ...readProjectCommandDiagnostic(entry.data) });
+    }
   }
-  const seen = new Set<string>();
-  for (let i = entries.length - 1; i >= from; i -= 1) {
-    const entry = entries[i];
-    if (entry?.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !entry.data || typeof entry.data !== "object") continue;
-    const { key, failed, exitCode } = entry.data as { key?: unknown; failed?: unknown; exitCode?: unknown };
-    if (typeof key !== "string" || typeof failed !== "boolean" || seen.has(key)) continue;
-    seen.add(key);
-    if (failed) return projectCommandFailureText(exitCode);
-  }
-  return undefined;
-}
-
-function projectCommandFailureText(exitCode: unknown): string {
-  return typeof exitCode === "number" ? `Project command exited with code ${exitCode}. See the command output.`
-    : "Project command failed. See the command output.";
+  const diagnostics: ProjectCommandDiagnostic[] = [...(live ?? outcomes).values()]
+    .filter((outcome) => outcome.failed).map(readProjectCommandDiagnostic);
+  return diagnostics.length ? { commandDiagnostics: diagnostics } : {};
 }
 
 /**
@@ -210,9 +203,9 @@ function projectCommandFailureText(exitCode: unknown): string {
  * partial output. The session's entries are append-only, so compaction during the run keeps
  * earlier answers, and a resumed run never reports an earlier run's text.
  */
-function runResultText(sessionManager: { getEntries?: () => unknown }, from: number): string | undefined {
+function runReport(sessionManager: { getEntries?: () => unknown }, from: number, normalEnd: boolean): Pick<SubagentRunInfo, "result" | "reportStatus"> {
   const entries = sessionManager.getEntries?.();
-  if (!Array.isArray(entries)) return undefined;
+  if (!Array.isArray(entries)) return {};
   const runEntries = (entries as RunEntry[]).slice(from);
   // An edit always follows its target, so the run's own range holds every edit of its messages.
   const edits = new Map<unknown, RunEntry["replacement"]>();
@@ -235,7 +228,12 @@ function runResultText(sessionManager: { getEntries?: () => unknown }, from: num
     const text = answer ? messageText(message) : "";
     return text ? [text] : [];
   });
-  return texts.length ? texts.join("\n\n") : undefined;
+  if (!texts.length) return {};
+  const final = messages.at(-1);
+  const finalHasText = final && messageText(final);
+  const reportStatus = finalHasText && (final.stopReason === "error" || final.stopReason === "aborted" || final.stopReason === "length")
+    ? "interrupted" : normalEnd && finalHasText && final.stopReason === "stop" ? "finished" : "unknown";
+  return { result: texts.join("\n\n"), reportStatus };
 }
 
 function turnLimitError(turnLimit: number, undelivered: readonly string[]): string {
@@ -659,6 +657,8 @@ function recordResult(sessionManager: SessionManager, run: SubagentRunInfo): Sub
     status: recorded.status as SubagentResultMetadata["status"],
     completedAt: recorded.completedAt!,
     ...(recorded.result ? { result: recorded.result } : {}),
+    ...(recorded.reportStatus ? { reportStatus: recorded.reportStatus } : {}),
+    ...(recorded.commandDiagnostics?.length ? { commandDiagnostics: recorded.commandDiagnostics } : {}),
     ...(recorded.error ? { error: recorded.error } : {}),
     ...(recorded.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
     ...(recorded.worktreeCleanupError ? { worktreeCleanupError: recorded.worktreeCleanupError } : {}),
@@ -778,26 +778,23 @@ export function createSubagentController(
         const continuation = session?.waitForCompactionContinuation?.();
         if (continuation) await continuation;
         evidence = takeProjectCommandRun(manager);
-        const text = runResultText(manager, runStart);
         const stop = stored.abortRequested ? undefined : lastAssistantStop(manager);
         const aborted = stored.abortRequested || stop?.aborted === true;
-        const errorMessage = aborted ? undefined : stop?.error ?? limiter?.error() ??
-          managedCommandFailure(manager.getEntries(), runStart, evidence?.outcomes);
+        const errorMessage = aborted ? undefined : stop?.error ?? limiter?.error();
         result = {
           ...initialRun,
           status: aborted ? "aborted" : errorMessage ? "failed" : "completed",
           completedAt: new Date().toISOString(),
-          ...(text ? { result: text } : {}),
+          ...runReport(manager, runStart, !aborted && !errorMessage),
           ...(errorMessage ? { error: errorMessage } : {}),
         };
       } catch (error) {
-        const text = runResultText(manager, runStart);
         const aborted = stored.abortRequested || signal?.aborted;
         result = {
           ...initialRun,
           status: aborted ? "aborted" : "failed",
           completedAt: new Date().toISOString(),
-          ...(text ? { result: text } : {}),
+          ...runReport(manager, runStart, false),
           ...(!aborted ? { error: error instanceof Error ? error.message : String(error) } : {}),
         };
       } finally {
@@ -805,7 +802,9 @@ export function createSubagentController(
         limiter?.restore();
         signal?.removeEventListener("abort", handleParentAbort);
       }
-      return settle({ ...result, ...unconfirmedCleanup(manager.getEntries(), runStart),
+      const entries = manager.getEntries();
+      return settle({ ...result, ...commandDiagnostics(entries, runStart, evidence?.outcomes),
+        ...unconfirmedCleanup(entries, runStart),
         ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}) });
     };
     const execute = async (): Promise<SubagentRunInfo> => {
@@ -1177,6 +1176,8 @@ export function createSubagentController(
       status: "queued",
       completedAt: undefined,
       result: undefined,
+      reportStatus: undefined,
+      commandDiagnostics: undefined,
       error: undefined,
       // Resume removes no worktree: this run's result says only whether it is still there.
       worktreeCleanupError: undefined,
@@ -1343,13 +1344,15 @@ export function createSubagentController(
     const stop = aborted ? undefined : lastAssistantStop(manager);
     const entries = manager.getEntries();
     const start = from ?? entries.length;
-    const error = aborted || stop?.aborted ? undefined : stop?.error ?? managedCommandFailure(entries, start, evidence?.outcomes);
+    const error = aborted || stop?.aborted ? undefined : stop?.error;
+    const report = runReport(manager, start, !aborted && !stop?.aborted && !error);
     recordResult(manager, {
       ...run,
       status: aborted || stop?.aborted ? "aborted" : error ? "failed" : "completed",
       completedAt: new Date().toISOString(),
-      ...(text ? { result: text } : {}),
+      ...(text ? { result: text, reportStatus: report.result === text ? report.reportStatus : "unknown" } : {}),
       ...(error ? { error } : {}),
+      ...commandDiagnostics(entries, start, evidence?.outcomes),
       ...unconfirmedCleanup(entries, start),
       ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
     });

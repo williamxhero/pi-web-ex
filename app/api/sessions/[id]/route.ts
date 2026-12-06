@@ -18,7 +18,7 @@ import { computeSessionRevision } from "@/lib/session-revision";
 import { readDiskRevision } from "@/lib/session-disk-revision";
 import { readStableLatestPage, readStableRequestedLeaf } from "@/lib/session-disk-snapshot";
 import { NO_STORE, noStoreRefusal } from "@/lib/session-ids-request";
-import { readSubagentRun, readSubagentSessionResources } from "@/lib/subagents";
+import { readSubagentRun, readSubagentSessionResources, subagentResultSummary } from "@/lib/subagents";
 import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
 import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
@@ -163,7 +163,7 @@ export async function GET(
         : "(no messages)",
       parentSessionId,
       ...(subagent
-        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagentDisplayStatus(header.id, subagent.status), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
+        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagentDisplayStatus(header.id, subagent.status), ...subagentResultSummary(subagent), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
         : side
           ? { relation: { kind: "side" as const, ...side } }
           : header.parentSession

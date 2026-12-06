@@ -16,7 +16,7 @@ import { skillExpansionToCommand } from "./slash-display";
 import { sessionReferencesAsMentions } from "./session-reference-block";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { resolveProject, type ProjectInfo } from "./worktree";
-import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
+import { readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
@@ -266,7 +266,7 @@ function mapScannedSession(
       : catalogFirstMessage(scanned.firstMessage || "(no messages)"),
     parentSessionId: originSessionId,
     ...(subagent
-      ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
+      ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...subagentResultSummary(subagent), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
       : side
         ? { relation: { kind: "side" as const, ...side } }
         : scanned.parentSessionPath

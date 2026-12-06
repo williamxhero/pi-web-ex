@@ -9,6 +9,8 @@ import {
 import {
   SUBAGENT_CONTROL_TOOL_NAMES,
   type SubagentProfile,
+  subagentResultSummary,
+  type SubagentResultSummary,
   type SubagentRunInfo,
 } from "./subagents";
 import { MAX_SUBAGENT_INPUT_BYTES, MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
@@ -117,7 +119,7 @@ function waitTimeoutText(run: SubagentRunInfo | undefined, sessionId: string, ti
  */
 const SUBAGENT_TOOL_EXPOSURE = "model-only" satisfies ToolExposure;
 
-export interface SubagentToolDetails {
+export interface SubagentToolDetails extends SubagentResultSummary {
   kind: "pi-web-subagent";
   sessionId: string;
   profile: string;
@@ -197,6 +199,7 @@ export function subagentToolDetails(run: SubagentRunInfo): SubagentToolDetails {
     createdAt: run.createdAt,
     ...(run.completedAt ? { completedAt: run.completedAt } : {}),
     ...(run.error ? { error: run.error } : {}),
+    ...subagentResultSummary(run),
     ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
     ...(run.worktreePath ? { worktreePath: run.worktreePath } : {}),
     ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {}),
@@ -227,22 +230,25 @@ export function subagentFinalText(run: SubagentRunInfo): string {
   // The worktree line follows the status, before the subagent's own words.
   const worktree = worktreeOutcomeText(run);
   const cleanup = run.processCleanupUnconfirmed ? "Windows child-process cleanup could not be confirmed." : undefined;
-  const withWorktree = (status: string) => [status, cleanup, worktree].filter(Boolean).join("\n\n");
-  if (run.status === "completed") {
-    const result = run.result?.trim();
-    return result
-      ? `${withWorktree(`Subagent ${run.sessionId} completed.`)}\n\n${result}`
-      : withWorktree(`Subagent ${run.sessionId} completed without text output.`);
-  }
-  if (run.status === "aborted") return withWorktree(`Subagent ${run.sessionId} was stopped.`);
-  if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
-  const failure = withWorktree(`Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`);
-  // A failed run's text is every answer it gave before the failure, then whatever its last message
-  // got out. The answers can be a finished report, written before a turn limit, a provider error on
-  // a steer's turn or a failed compaction ended the run; only the last message can be cut off. So
-  // the label says when the text was written, not that it is partial (#1854).
   const output = run.result?.trim();
-  return output ? `${failure}\n\nOutput before the failure:\n\n${output}` : failure;
+  let status: string;
+  switch (run.status) {
+    case "completed":
+      status = output ? `Subagent ${run.sessionId} completed.` : `Subagent ${run.sessionId} completed without text output.`;
+      break;
+    case "aborted": status = `Subagent ${run.sessionId} was stopped.`; break;
+    case "interrupted": status = `Subagent ${run.sessionId} was interrupted before completion.`; break;
+    case "failed": status = `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`; break;
+  }
+  const diagnostics = run.commandDiagnostics?.map(({ exitCode, toolCallId }) => {
+    const failure = exitCode === undefined ? "Project command failed" : `Project command failed (exit code ${exitCode})`;
+    return `- ${failure}${toolCallId ? `; tool call ID: ${JSON.stringify(toolCallId)}` : ""}.`;
+  });
+  const commandSection = diagnostics?.length
+    ? `Project command diagnostics in child session ${run.sessionId}:\n${diagnostics.join("\n")}` : undefined;
+  const report = !output ? undefined : run.reportStatus === "finished" ? "Report finished"
+    : run.reportStatus === "interrupted" ? "Interrupted report text" : "Available text (report status unknown)";
+  return [status, cleanup, worktree, report && `${report}:\n\n${output}`, commandSection].filter(Boolean).join("\n\n");
 }
 
 /**

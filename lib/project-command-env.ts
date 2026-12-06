@@ -34,7 +34,7 @@ type ProjectShellSettings = {
 type ProjectCommandBashOperationsOptions = {
   abortSettleGraceMs?: number;
   onCleanupUnconfirmed?: () => void;
-  commandSource?: { shell: "bash" | "powershell"; record: (outcome: ProjectCommandOutcome) => void };
+  commandSource?: { shell: "bash" | "powershell"; toolCallId?: string; record: (outcome: ProjectCommandOutcome) => void };
   agentBinDir?: string;
   baseEnvironment?: NodeJS.ProcessEnv;
   localOperations?: BashOperations;
@@ -131,7 +131,11 @@ export function createProjectCommandBashOperations(
         // A successful exact retry can replace the prior outcome, without storing the command again.
         const key = createHash("sha256").update(JSON.stringify([commandSource.shell, cwd, command])).digest("hex");
         const exitCode = result?.exitCode;
-        reportDiagnostic(() => commandSource.record({ key, failed: exitCode !== 0, ...(typeof exitCode === "number" ? { exitCode } : {}) }));
+        reportDiagnostic(() => commandSource.record({
+          key, failed: exitCode !== 0,
+          ...(typeof exitCode === "number" ? { exitCode } : {}),
+          ...(commandSource.toolCallId ? { toolCallId: commandSource.toolCallId } : {}),
+        }));
       };
       let released = false;
       const execute = async () => localOperations.exec(command, cwd, {
@@ -227,7 +231,7 @@ export function createProjectCommandBashExtension(options: {
             commandPrefix: options.settings.getShellCommandPrefix(),
             operations: createProjectCommandBashOperations({
               shellPath: options.settings.getShellPath(),
-              commandSource: { shell: "bash", record: evidence.record },
+              commandSource: { shell: "bash", toolCallId, record: evidence.record },
               onCleanupUnconfirmed: evidence.cleanupUnconfirmed,
             }),
           });
@@ -258,7 +262,7 @@ export function createProjectCommandPowerShellExtension(options: { cwd: string }
           const executionDefinition = createPowerShellToolDefinition(options.cwd, {
             operations: createProjectCommandBashOperations({
               localOperations: createLocalPowerShellOperations(),
-              commandSource: { shell: "powershell", record: evidence.record },
+              commandSource: { shell: "powershell", toolCallId, record: evidence.record },
               onCleanupUnconfirmed: evidence.cleanupUnconfirmed,
             }),
           });

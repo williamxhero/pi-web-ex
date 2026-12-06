@@ -24,6 +24,7 @@ json('agents/settings.json',{builtInEnabled:mode!=='agent-disabled'});
 json('settings.json',{defaultProvider:'acceptance',defaultModel:'fixture',defaultTools:['read','powershell','edit','write']});
 writeFileSync(join(agent,'agents','pid-check.md'),'---\nname: pid-check\ndescription: Loopback PID fixture\ntools: powershell\nload_extensions: false\nload_skills: false\n---\nRun the supplied local fixture.\n');
 const task='Managed PID acceptance child', reply='Parent finished before child command';
+const managedPolicy=/Pi Web(?: Ex)? managed automation policy:/;
 let release; const gate=new Promise(r=>release=r);
 let delegated=false, childRequest=false, server, browser, sentinel, authServer;
 let interactionCommand, authRequests=0, unauthorized=0, disabledChecked=false, parentPolicyLoaded=false;
@@ -47,12 +48,12 @@ const model=createServer(async(req,res)=>{
     let delta;
     if(mode==='agent-disabled'){
       const messages=JSON.stringify(b.messages);
-      assert.ok(messages.includes('Pi Web managed automation policy:')&&messages.includes('no-session fallback')&&messages.includes('without a visible console'));
+      assert.ok(managedPolicy.test(messages)&&messages.includes('no-session fallback')&&messages.includes('without a visible console'));
       assert.ok(!names.includes('Agent'),'managed Agent must actually be disabled');
       disabledChecked=true;
       delta={content:'Managed Agent is unavailable; no independent agent was started.'};
     }else if(names.includes('Agent')&&!delegated){
-      assert.ok(JSON.stringify(b.messages).includes('Pi Web managed automation policy:'));
+      assert.match(JSON.stringify(b.messages),managedPolicy);
       parentPolicyLoaded=true;delegated=true;delta={tool_calls:[tool('call_managed_acceptance','Agent',{description:task,subagent_type:'pid-check',prompt:'Run the PID fixture',run_in_background:true})]};}
     else if(!names.includes('Agent')&&names.includes('powershell')&&!childRequest){childRequest=true; await gate; delta={tool_calls:[tool('call_pid_fixture','powershell',{command:'Set-Content -LiteralPath pid.txt -Value $PID; '+(interactionCommand??appCommand),...(useT44?{timeout:195}:mode==='interaction'?{timeout:12}:{})})]};}
     else delta={content:names.includes('Agent')?reply:'Fixture ended'};
@@ -187,19 +188,27 @@ await withAcceptanceCleanup(async()=>{
    const result=detail.context?.messages?.find(message=>message.role==='toolResult'&&message.toolCallId==='call_pid_fixture');
    assert.ok(result,'command result must be persisted');
    const text=result.content.map(x=>x.text??'').join('\n');
+   assert.equal(final.relation.status,'completed');
+   assert.equal(final.relation.reportStatus,'finished');
+   if(mode==='failure'||mode==='interaction'){
+     const diagnostics=final.relation.commandDiagnostics;
+     assert.equal(diagnostics?.length,1);
+     assert.equal(diagnostics[0].toolCallId,result.toolCallId);
+     assert.ok(Number.isInteger(diagnostics[0].exitCode)&&diagnostics[0].exitCode!==0);
+     assert.deepEqual(detail.info?.relation?.commandDiagnostics,diagnostics);
+   }
    if(mode==='failure'){
      assert.equal(result.isError,true);
-     assert.equal(final.relation.status,'failed');
+     assert.equal(final.relation.commandDiagnostics[0].exitCode,7);
      for(const token of ['fixture-stdout','fixture-stderr','Command exited with code 7'])assert.ok(text.includes(token),text);
    }else if(mode==='interaction'){
      assert.ok(authRequests>0&&unauthorized===authRequests,'the fixture must issue a real authentication challenge');
-     assert.equal(final.relation.status,'failed');
      assert.equal(result.isError,true);
      assert.match(text,/terminal prompts disabled/i);
      assert.match(text,/Command exited with code \d+/);
      console.log('PASS local Git authentication challenge failed noninteractively; requests:',authRequests);
    }else{
-     assert.equal(final.relation.status,'completed');
+     assert.ok(!final.relation.commandDiagnostics?.length);
      assert.ok(!result.isError,text);
      for(const token of (useT44?['T44 selected test exit 0']:['git version','managed-cmd']))assert.ok(text.includes(token),text);
    }

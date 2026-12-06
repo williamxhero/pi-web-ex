@@ -296,7 +296,7 @@ export interface SessionInfo {
         description: string;
         status: SubagentSessionStatus;
         processCleanupUnconfirmed?: true;
-      }
+      } & import("./subagents").SubagentResultSummary
     | { kind: "side"; parentSessionId: string };
   /** Main repo root shared by all worktrees of this cwd (cwd itself for non-git dirs).
    *  Always set by the server; optional because the client builds transient

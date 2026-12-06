@@ -349,6 +349,17 @@ function AgentRow({
             </>}
             {!main && thinkingLevel && <span style={{ flexShrink: 0 }}>· {thinkingLevel}</span>}
           </span>
+          {!running && relation && (relation.reportStatus || relation.commandDiagnostics?.length) ? (
+            <span style={{ display: "block", marginTop: 2, fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+              {relation.reportStatus && <span style={{ display: "block" }}>{t(`agentSwitcher.report.${relation.reportStatus}`)}</span>}
+              {relation.commandDiagnostics?.map(({ exitCode, toolCallId }, index) => (
+                <span key={index} style={{ display: "block" }}>
+                  {exitCode === undefined ? t("agentSwitcher.commandFailed") : t("agentSwitcher.commandExitCode", { exitCode })}
+                  {toolCallId && <> · {t("agentSwitcher.commandCall", { toolCallId })}</>}
+                </span>
+              ))}
+            </span>
+          ) : null}
           {hasUsage(usage) && <UsageLine usage={usage} style={{ marginTop: 3 }} />}
         </span>
         <span style={{ display: "flex", alignItems: "center", gap: 6, color: (main || side) && !running ? "var(--text-dim)" : statusColor(status), fontSize: 11, whiteSpace: "nowrap" }}>

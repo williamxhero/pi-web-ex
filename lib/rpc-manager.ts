@@ -34,6 +34,7 @@ import {
   hasSubagentResourceSnapshot,
   readSubagentParentSessionId,
   readSubagentRun,
+  subagentResultSummary,
   readSubagentSessionResources,
   settleOrphanedSubagentStatus,
   configuredPackageRoots,
@@ -435,9 +436,14 @@ export function withSubagentDisplayStatus(sessions: SessionInfo[]): SessionInfo[
     const relation = session.relation;
     if (relation?.kind !== "subagent") return session;
     const status = subagentDisplayStatus(session.id, relation.status);
-    const processCleanupUnconfirmed = relation.processCleanupUnconfirmed ?? getUnsavedSubagentResult(session.id)?.processCleanupUnconfirmed;
-    return status === relation.status && processCleanupUnconfirmed === relation.processCleanupUnconfirmed
-      ? session : { ...session, relation: { ...relation, status, processCleanupUnconfirmed } };
+    const unsaved = getUnsavedSubagentResult(session.id);
+    if (!unsaved && status === relation.status) return session;
+    return { ...session, relation: {
+      ...relation,
+      status,
+      ...(unsaved && { reportStatus: undefined, commandDiagnostics: undefined, ...subagentResultSummary(unsaved) }),
+      processCleanupUnconfirmed: relation.processCleanupUnconfirmed ?? unsaved?.processCleanupUnconfirmed,
+    } };
   });
 }
 
@@ -493,6 +499,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
           profile: subagent.profile,
           description: subagent.description,
           status: session.isRunning() ? "running" as const : subagent.status,
+          ...subagentResultSummary(subagent),
           ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}),
         },
       } : side ? {

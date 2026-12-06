@@ -11,7 +11,7 @@ import { getProjectTrustStatus } from "./project-trust";
 import { disabledBuiltInSubagents } from "./subagent-settings";
 import { PRESET_READ_ONLY } from "./tool-presets";
 import type { SessionEntry, SubagentSessionStatus } from "./types";
-import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED } from "./project-command-evidence";
+import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED, readProjectCommandDiagnostic, type ProjectCommandDiagnostic } from "./project-command-evidence";
 import { isThinkingLevel } from "./thinking-levels";
 import { isRecord } from "./is-record";
 
@@ -102,7 +102,14 @@ export interface SubagentSessionResources {
   exactSystemPrompt?: string;
 }
 
-export interface SubagentResultMetadata {
+export type SubagentReportStatus = "finished" | "interrupted" | "unknown";
+
+export interface SubagentResultSummary {
+  reportStatus?: SubagentReportStatus;
+  commandDiagnostics?: ProjectCommandDiagnostic[];
+}
+
+export interface SubagentResultMetadata extends SubagentResultSummary {
   version: 1;
   status: Exclude<SubagentStatus, "starting" | "running" | "queued" | "interrupted">;
   completedAt: string;
@@ -119,7 +126,7 @@ export interface SubagentStatusMetadata {
   status: Extract<SubagentStatus, "queued" | "running">;
 }
 
-export interface SubagentRunInfo {
+export interface SubagentRunInfo extends SubagentResultSummary {
   sessionId: string;
   sessionPath: string;
   parentSessionId: string;
@@ -1023,6 +1030,14 @@ export function settleOrphanedSubagentStatus(status: SubagentStatus): SubagentSt
   return status === "running" || status === "queued" ? "interrupted" : status;
 }
 
+/** A catalogue row needs the report status and call references, never the report body. */
+export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSummary {
+  return {
+    ...(run.result?.trim() ? { reportStatus: run.reportStatus ?? "unknown" } : {}),
+    ...(run.commandDiagnostics?.length ? { commandDiagnostics: run.commandDiagnostics } : {}),
+  };
+}
+
 export function readSubagentRun(entries: readonly SessionEntry[], sessionId: string, sessionPath: string): SubagentRunInfo | null {
   const data = subagentMetadataData(entries);
   if (!data) return null;
@@ -1033,6 +1048,10 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
     ? lifecycleEntry
     : undefined;
   const result = resultEntry?.type === "custom" && isRecord(resultEntry.data) ? resultEntry.data : undefined;
+  const reportStatus = result?.reportStatus === "finished" || result?.reportStatus === "interrupted"
+    ? result.reportStatus : "unknown";
+  const diagnostics = Array.isArray(result?.commandDiagnostics)
+    ? result.commandDiagnostics.filter(isRecord).map(readProjectCommandDiagnostic) : [];
   const statusEntry = lifecycleEntry?.type === "custom" && lifecycleEntry.customType === SUBAGENT_STATUS_TYPE
     ? lifecycleEntry
     : undefined;
@@ -1061,6 +1080,8 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
     createdAt: typeof data.createdAt === "string" ? data.createdAt : "",
     ...(result && typeof result.completedAt === "string" ? { completedAt: result.completedAt } : {}),
     ...(result && typeof result.result === "string" ? { result: result.result } : {}),
+    ...(result && typeof result.result === "string" && result.result.trim() ? { reportStatus } : {}),
+    ...(diagnostics.length ? { commandDiagnostics: diagnostics } : {}),
     ...(result && typeof result.error === "string" ? { error: result.error } : {}),
     ...(typeof data.worktreePath === "string" ? { worktreePath: data.worktreePath } : {}),
     ...(typeof data.worktreeBranch === "string" ? { worktreeBranch: data.worktreeBranch } : {}),

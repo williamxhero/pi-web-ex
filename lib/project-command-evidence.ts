@@ -2,7 +2,17 @@
 export const PROJECT_COMMAND_CLEANUP_UNCONFIRMED = "pi-web:project-command-cleanup-unconfirmed";
 export const PROJECT_COMMAND_OUTCOME = "pi-web:project-command-outcome";
 
-export type ProjectCommandOutcome = { key: string; exitCode?: number; failed: boolean };
+export type ProjectCommandOutcome = { key: string; exitCode?: number; failed: boolean; toolCallId?: string };
+export type ProjectCommandDiagnostic = Pick<ProjectCommandOutcome, "exitCode" | "toolCallId">;
+
+/** Copy only the diagnostic fields, including when reading untrusted historical entries. */
+export function readProjectCommandDiagnostic(value: object): ProjectCommandDiagnostic {
+  const { exitCode, toolCallId } = value as Record<string, unknown>;
+  return {
+    ...(typeof exitCode === "number" && Number.isInteger(exitCode) ? { exitCode } : {}),
+    ...(typeof toolCallId === "string" && toolCallId ? { toolCallId } : {}),
+  };
+}
 type Session = object;
 type LiveEvidence = { outcomes: Map<string, ProjectCommandOutcome>; cleanupUnconfirmed: boolean };
 const runs = new WeakMap<Session, LiveEvidence>();
