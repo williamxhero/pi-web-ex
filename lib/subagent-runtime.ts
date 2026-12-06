@@ -50,7 +50,7 @@ import {
   preferUserBashExtension,
   preferUserPowerShellExtension,
 } from "./project-command-env";
-import { beginProjectCommandRun, readProjectCommandDiagnostic, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED, PROJECT_COMMAND_OUTCOME, type ProjectCommandDiagnostic, type ProjectCommandOutcome } from "./project-command-evidence";
+import { beginProjectCommandRun, projectCommandDiagnostics, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED } from "./project-command-evidence";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
 import { SubagentQueue } from "./subagent-queue";
 import { addWorktree, removeWorktree } from "./worktree";
@@ -168,27 +168,12 @@ function messageText(message: RunMessage): string {
     .join("").trim();
 }
 
-type RunEntry = { type?: unknown; id?: unknown; targetId?: unknown; replacement?: { content?: unknown } | null; message?: RunMessage; customType?: unknown; data?: unknown };
+type RunEntry = { type?: unknown; id?: unknown; targetId?: unknown; replacement?: { content?: unknown } | null; message?: RunMessage; customType?: unknown };
 
 function unconfirmedCleanup(entries: readonly RunEntry[], from: number): { processCleanupUnconfirmed?: true } {
   return entries.slice(from).some((entry) => entry.type === "custom" && entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED)
     ? { processCleanupUnconfirmed: true }
     : {};
-}
-
-function commandDiagnostics(entries: readonly RunEntry[], from: number, live?: ReadonlyMap<string, ProjectCommandOutcome>): Pick<SubagentRunInfo, "commandDiagnostics"> {
-  const outcomes = new Map<string, ProjectCommandOutcome>();
-  if (!live) {
-    for (const entry of entries.slice(from)) {
-      if (entry?.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !entry.data || typeof entry.data !== "object") continue;
-      const { key, failed } = entry.data as Partial<ProjectCommandOutcome>;
-      if (typeof key !== "string" || typeof failed !== "boolean") continue;
-      outcomes.set(key, { key, failed, ...readProjectCommandDiagnostic(entry.data) });
-    }
-  }
-  const diagnostics: ProjectCommandDiagnostic[] = [...(live ?? outcomes).values()]
-    .filter((outcome) => outcome.failed).map(readProjectCommandDiagnostic);
-  return diagnostics.length ? { commandDiagnostics: diagnostics } : {};
 }
 
 /**
@@ -222,17 +207,18 @@ function runReport(sessionManager: { getEntries?: () => unknown }, from: number,
   // `getLastAssistantText()` passes over a request stopped before any output.
   while (last >= 0 && messages[last].stopReason === "aborted" && Array.isArray(messages[last].content) &&
     (messages[last].content as unknown[]).length === 0) last -= 1;
+  const final = messages.at(-1);
+  const finalText = final ? messageText(final) : "";
   const texts = messages.flatMap((message, index) => {
     const answer = index === last || (message.stopReason !== "error" && message.stopReason !== "aborted" &&
       !(Array.isArray(message.content) && message.content.some((block: { type?: unknown }) => block?.type === "toolCall")));
-    const text = answer ? messageText(message) : "";
+    const text = answer ? (message === final ? finalText : messageText(message)) : "";
     return text ? [text] : [];
   });
   if (!texts.length) return {};
-  const final = messages.at(-1);
-  const finalHasText = final && messageText(final);
-  const reportStatus = finalHasText && (final.stopReason === "error" || final.stopReason === "aborted" || final.stopReason === "length")
-    ? "interrupted" : normalEnd && finalHasText && final.stopReason === "stop" ? "finished" : "unknown";
+  const finalStop = final?.stopReason;
+  const reportStatus = finalText && (finalStop === "error" || finalStop === "aborted" || finalStop === "length")
+    ? "interrupted" : normalEnd && finalText && finalStop === "stop" ? "finished" : "unknown";
   return { result: texts.join("\n\n"), reportStatus };
 }
 
@@ -803,7 +789,7 @@ export function createSubagentController(
         signal?.removeEventListener("abort", handleParentAbort);
       }
       const entries = manager.getEntries();
-      return settle({ ...result, ...commandDiagnostics(entries, runStart, evidence?.outcomes),
+      return settle({ ...result, ...projectCommandDiagnostics(entries, runStart, evidence?.outcomes),
         ...unconfirmedCleanup(entries, runStart),
         ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}) });
     };
@@ -1352,7 +1338,7 @@ export function createSubagentController(
       completedAt: new Date().toISOString(),
       ...(text ? { result: text, reportStatus: report.result === text ? report.reportStatus : "unknown" } : {}),
       ...(error ? { error } : {}),
-      ...commandDiagnostics(entries, start, evidence?.outcomes),
+      ...projectCommandDiagnostics(entries, start, evidence?.outcomes),
       ...unconfirmedCleanup(entries, start),
       ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
     });

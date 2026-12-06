@@ -1030,7 +1030,6 @@ export function settleOrphanedSubagentStatus(status: SubagentStatus): SubagentSt
   return status === "running" || status === "queued" ? "interrupted" : status;
 }
 
-/** A catalogue row needs the report status and call references, never the report body. */
 export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSummary {
   return {
     ...(run.result?.trim() ? { reportStatus: run.reportStatus ?? "unknown" } : {}),

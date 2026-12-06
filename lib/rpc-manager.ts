@@ -420,6 +420,11 @@ function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefine
   return Number.isNaN(timestamp) ? undefined : timestamp;
 }
 
+function liveSubagentDisplayStatus(sessionId: string): SubagentSessionStatus | undefined {
+  if (getRegistry().get(sessionId)?.isRunning()) return "running";
+  return getLiveSubagentStatus(sessionId);
+}
+
 /**
  * A subagent's status as the session list and viewer show it. Only this process can finish a
  * run, so a running wrapper or the live run map decides; a persisted `running` / `queued` with
@@ -427,16 +432,16 @@ function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefine
  * `get_subagent_result` reports it. Applied per response, never to the cached scan.
  */
 export function subagentDisplayStatus(sessionId: string, persisted: SubagentSessionStatus): SubagentSessionStatus {
-  if (getRegistry().get(sessionId)?.isRunning()) return "running";
-  return getLiveSubagentStatus(sessionId) ?? getUnsavedSubagentResult(sessionId)?.status ?? settleOrphanedSubagentStatus(persisted);
+  return liveSubagentDisplayStatus(sessionId) ?? getUnsavedSubagentResult(sessionId)?.status ?? settleOrphanedSubagentStatus(persisted);
 }
 
 export function withSubagentDisplayStatus(sessions: SessionInfo[]): SessionInfo[] {
   return sessions.map((session) => {
     const relation = session.relation;
     if (relation?.kind !== "subagent") return session;
-    const status = subagentDisplayStatus(session.id, relation.status);
+    const liveStatus = liveSubagentDisplayStatus(session.id);
     const unsaved = getUnsavedSubagentResult(session.id);
+    const status = liveStatus ?? unsaved?.status ?? settleOrphanedSubagentStatus(relation.status);
     if (!unsaved && status === relation.status) return session;
     return { ...session, relation: {
       ...relation,

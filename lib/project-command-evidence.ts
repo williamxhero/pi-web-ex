@@ -5,7 +5,6 @@ export const PROJECT_COMMAND_OUTCOME = "pi-web:project-command-outcome";
 export type ProjectCommandOutcome = { key: string; exitCode?: number; failed: boolean; toolCallId?: string };
 export type ProjectCommandDiagnostic = Pick<ProjectCommandOutcome, "exitCode" | "toolCallId">;
 
-/** Copy only the diagnostic fields, including when reading untrusted historical entries. */
 export function readProjectCommandDiagnostic(value: object): ProjectCommandDiagnostic {
   const { exitCode, toolCallId } = value as Record<string, unknown>;
   return {
@@ -13,6 +12,32 @@ export function readProjectCommandDiagnostic(value: object): ProjectCommandDiagn
     ...(typeof toolCallId === "string" && toolCallId ? { toolCallId } : {}),
   };
 }
+type EvidenceEntry = { type?: unknown; customType?: unknown; data?: unknown };
+
+function readProjectCommandOutcomes(entries: readonly EvidenceEntry[], from: number) {
+  const outcomes = new Map<string, Record<string, unknown>>();
+  for (let i = from; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry?.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !entry.data || typeof entry.data !== "object") continue;
+    const outcome = entry.data as Record<string, unknown>;
+    if (typeof outcome.key !== "string" || typeof outcome.failed !== "boolean") continue;
+    outcomes.set(outcome.key, outcome);
+  }
+  return outcomes;
+}
+
+export function projectCommandDiagnostics(
+  entries: readonly EvidenceEntry[],
+  from: number,
+  live?: ReadonlyMap<string, ProjectCommandOutcome>,
+): { commandDiagnostics?: ProjectCommandDiagnostic[] } {
+  const diagnostics: ProjectCommandDiagnostic[] = [];
+  for (const outcome of (live ?? readProjectCommandOutcomes(entries, from)).values()) {
+    if (outcome.failed) diagnostics.push(readProjectCommandDiagnostic(outcome));
+  }
+  return diagnostics.length ? { commandDiagnostics: diagnostics } : {};
+}
+
 type Session = object;
 type LiveEvidence = { outcomes: Map<string, ProjectCommandOutcome>; cleanupUnconfirmed: boolean };
 const runs = new WeakMap<Session, LiveEvidence>();
