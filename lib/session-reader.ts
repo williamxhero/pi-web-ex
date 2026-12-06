@@ -23,6 +23,7 @@ import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, t
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
 import { isRecord } from "./is-record";
 import { sessionDiskRevision } from "./session-disk-revision";
+import { isSessionResultPrefix, projectSessionResult, SESSION_CUSTOM_PREFIX_BYTES } from "./session-result-projection";
 
 export { getAgentDir };
 
@@ -163,8 +164,24 @@ async function readSessionRelationEntries(filePath: string): Promise<SessionEntr
   let lifecycle: SessionEntry | undefined;
   let cleanup: SessionEntry | undefined;
   const outcomes = new Map<string, SessionEntry>();
-  await scanSessionLines(filePath, (line) => {
-    for (const entry of parseSessionEntries([line.toString("utf8")])) {
+  await scanSessionLines(filePath, (line) => foldRelationLine(line.toString("utf8")), {
+    classify(prefix) {
+      if (isSessionResultPrefix(prefix)) return "project";
+      return /^\s*\{\s*"type"\s*:\s*"custom"\s*,\s*"customType"\s*:\s*"pi-web:(?:subagent-status|project-command-)/.test(prefix.toString("utf8"))
+        ? "keep" : "skip";
+    },
+    project() {
+      const result = projectSessionResult();
+      return {
+        push: result.push,
+        finish: () => foldRelationLine(result.finish()),
+      };
+    },
+  });
+  return [...prefixEntries, ...(cleanup && cleanup !== lifecycle ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
+
+  function foldRelationLine(line: string) {
+    for (const entry of parseSessionEntries([line])) {
       if (entry.type !== "custom") continue;
       if (isSubagentLifecycleEntry(entry)) {
         lifecycle = entry;
@@ -179,9 +196,7 @@ async function readSessionRelationEntries(filePath: string): Promise<SessionEntr
         if (typeof key === "string" && typeof failed === "boolean") outcomes.set(key, entry);
       }
     }
-    return undefined;
-  }, (prefix) => /^\s*\{\s*"type"\s*:\s*"custom"\s*,\s*"customType"\s*:\s*"pi-web:(?:subagent-|project-command-)/.test(prefix.toString("utf8")));
-  return [...prefixEntries, ...(cleanup && cleanup !== lifecycle ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
+  }
 }
 
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
@@ -743,17 +758,20 @@ export async function readSessionEntry(filePath: string, entryId: string): Promi
   return scanSessionLines(filePath, (line) => matchSessionEntryLine(line, needle, entryId));
 }
 
+type LineScanMode = "keep" | "skip" | "project";
+type LineProjection<T> = { push: (piece: Buffer) => void; finish: () => T | undefined };
+
 async function scanSessionLines<T>(
   filePath: string,
   visit: (line: Buffer) => T | undefined,
-  matchesPrefix?: (prefix: Buffer) => boolean,
+  filter?: { classify: (prefix: Buffer) => LineScanMode; project: () => LineProjection<T> },
 ): Promise<T | undefined> {
-  // Pi serializes host custom entries with type and customType first. Check that
-  // prefix before carrying a line across chunks so huge transcript lines cost one chunk.
-  const prefixBytes = 256;
-  const prefix = matchesPrefix && Buffer.allocUnsafe(prefixBytes);
+  // Decide from the prefix before carrying a line across reads.
+  const prefixBytes = SESSION_CUSTOM_PREFIX_BYTES;
+  const prefix = filter && Buffer.allocUnsafe(prefixBytes);
   let prefixLength = 0;
-  let keep: boolean | undefined;
+  let mode: LineScanMode | undefined = filter ? undefined : "keep";
+  let projection: LineProjection<T> | undefined;
   const handle = await open(filePath, "r");
   try {
     const chunk = Buffer.allocUnsafe(SESSION_ENTRY_SCAN_CHUNK_BYTES);
@@ -766,29 +784,37 @@ async function scanSessionLines<T>(
       for (let start = 0; start < data.length;) {
         const newline = data.indexOf(0x0a, start);
         const piece = data.subarray(start, newline < 0 ? data.length : newline);
-        if (prefix && matchesPrefix && keep === undefined) {
+        if (prefix && filter && mode === undefined) {
           prefixLength += piece.copy(prefix, prefixLength, 0, Math.min(piece.length, prefixBytes - prefixLength));
-          if (prefixLength === prefixBytes || newline >= 0) {
-            keep = matchesPrefix(prefix.subarray(0, prefixLength));
-            if (!keep) pending = [];
-          }
+          if (prefixLength === prefixBytes || newline >= 0) setMode(filter.classify(prefix.subarray(0, prefixLength)));
         }
+        if (projection) projection.push(piece);
         if (newline < 0) {
-          if (keep !== false) pending.push(Buffer.from(piece));
+          if (mode === undefined || mode === "keep") pending.push(Buffer.from(piece));
           break;
         }
-        if (keep !== false) {
-          const match = visit(pending.length ? Buffer.concat([...pending, piece]) : piece);
-          if (match !== undefined) return match;
-        }
+        const match = projection ? projection.finish() : mode === "keep"
+          ? visit(pending.length ? Buffer.concat([...pending, piece]) : piece)
+          : undefined;
+        if (match !== undefined) return match;
         pending = [];
         prefixLength = 0;
-        keep = undefined;
+        mode = filter ? undefined : "keep";
+        projection = undefined;
         start = newline + 1;
       }
     }
-    if (pending.length && (!prefix || !matchesPrefix || (keep ?? matchesPrefix(prefix.subarray(0, prefixLength))))) {
-      return visit(Buffer.concat(pending));
+    if (mode === undefined && prefix && filter && pending.length) setMode(filter.classify(prefix.subarray(0, prefixLength)));
+    if (projection) return projection.finish();
+    if (mode === "keep" && pending.length) return visit(Buffer.concat(pending));
+
+    function setMode(next: LineScanMode) {
+      mode = next;
+      if (next === "project" && filter) {
+        projection = filter.project();
+        for (const piece of pending) projection.push(piece);
+      }
+      if (next !== "keep") pending = [];
     }
   } finally {
     await handle.close();

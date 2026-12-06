@@ -19,6 +19,7 @@ import { basename, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { isRecord } from "./is-record";
+import { isSessionResultPrefix, SESSION_CUSTOM_PREFIX_BYTES } from "./session-result-projection";
 
 export interface ScannedSessionInfo {
 	path: string;
@@ -332,34 +333,64 @@ async function readLines(
 ): Promise<LineScan | null> {
 	let offset = start;
 	let pending: Buffer[] = [];
+	let pendingBytes = 0;
+	let skippingResult = false;
 	// The bytes read up to `offset`, as views, trimmed to what the sample needs
 	// once per chunk (not per line: a full scan of short lines stays as fast).
 	let read = [sample];
 	for await (const chunk of createReadStream(filePath, { start }) as AsyncIterable<Buffer>) {
-		let newline = chunk.indexOf(0x0a);
-		if (newline === -1) {
-			pending.push(chunk);
-			continue;
-		}
 		const carried = pending;
+		let completed = 0;
 		let lineStart = 0;
-		while (newline !== -1) {
-			const piece = chunk.subarray(lineStart, newline);
-			const bytes = pending.length > 0 ? Buffer.concat([...pending, piece]) : piece;
+		while (lineStart < chunk.length) {
+			const newline = chunk.indexOf(0x0a, lineStart);
+			const piece = chunk.subarray(lineStart, newline < 0 ? chunk.length : newline);
+			// Results do not contribute to row totals. Once identified, retain just
+			// the real trailing bytes needed to validate a future append scan.
+			if (!skippingResult && offset > 0 && pendingBytes < SESSION_CUSTOM_PREFIX_BYTES &&
+				pendingBytes + piece.length >= SESSION_CUSTOM_PREFIX_BYTES) {
+				const head = piece.subarray(0, SESSION_CUSTOM_PREFIX_BYTES - pendingBytes);
+				skippingResult = isSessionResultPrefix(pending.length ? Buffer.concat([...pending, head]) : head);
+			}
+			if (skippingResult) {
+				// A raw CR ends the result in a legacy CR-delimited file. Keep any
+				// records after it for the usual line parser.
+				const cr = piece.indexOf(0x0d);
+				if (cr >= 0) {
+					offset += pendingBytes + cr + 1;
+					pending = [];
+					pendingBytes = 0;
+					skippingResult = false;
+					lineStart += cr + 1;
+					completed = lineStart;
+					continue;
+				}
+			}
+			if (newline < 0) {
+				pending.push(piece);
+				pendingBytes += piece.length;
+				if (skippingResult) pending = keepLastBytes(pending);
+				break;
+			}
+			const nextOffset = offset + pendingBytes + piece.length + 1;
+			if (!skippingResult) {
+				const bytes = pending.length ? Buffer.concat([...pending, piece]) : piece;
+				if (!onLine(bytes, nextOffset)) return null;
+			}
+			offset = nextOffset;
 			pending = [];
-			offset += bytes.length + 1;
-			if (!onLine(bytes, offset)) return null;
+			pendingBytes = 0;
+			skippingResult = false;
 			lineStart = newline + 1;
-			newline = chunk.indexOf(0x0a, lineStart);
+			completed = lineStart;
 		}
-		read = keepLastBytes([...read, ...carried, chunk.subarray(0, lineStart)]);
-		if (lineStart < chunk.length) pending.push(chunk.subarray(lineStart));
+		if (completed) read = keepLastBytes([...read, ...carried, chunk.subarray(0, completed)]);
 	}
 	const joined = Buffer.concat(read);
 	return {
 		offset,
 		sample: joined.subarray(Math.max(0, joined.length - RESUME_SAMPLE_BYTES)),
-		rest: Buffer.concat(pending),
+		rest: skippingResult ? Buffer.alloc(0) : Buffer.concat(pending),
 	};
 }
 
