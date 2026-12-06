@@ -39,7 +39,7 @@ import { WebPluginHost } from "./web-plugins";
 import { readSubagentSessionResources, SUBAGENT_CONTROL_TOOL_NAMES } from "./subagents";
 import { hasSideMetadata } from "./side-session";
 import { SIDE_SESSION_NAME, sideChatNameFrom } from "./session-family";
-import { blocksDirectSubagentMessage, getLiveSubagentStatus, hasUnsettledSubagentRun } from "./subagent-runtime";
+import { blocksDirectSubagentMessage, getLiveSubagentRun, hasUnsettledSubagentRun } from "./subagent-runtime";
 import { resolveShellTools } from "./powershell-settings";
 import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugWrapperSnapshot } from "./debug-types";
@@ -1364,7 +1364,7 @@ export class AgentSessionWrapper {
       this.idleDeadlineAt = null;
       // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
       // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
-      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentStatus(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
+      if (!this.forceShutdownOnIdle && (this.isRunning() || getLiveSubagentRun(this.sessionId) !== undefined || hasActiveSessionLivenessProvider({
         sessionId: this.sessionId,
         sessionFile: this.sessionFile || undefined,
       }))) {

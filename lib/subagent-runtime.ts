@@ -7,6 +7,8 @@ import {
   SessionManager,
   SettingsManager,
   type ModelRuntime,
+  type SessionEntry,
+  type ContextEditEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike } from "./pi-types";
 import {
@@ -19,6 +21,7 @@ import {
 } from "./subagent-extension";
 import {
   readSubagentRun,
+  isSubagentLifecycleEntry,
   resolveSubagentProfile,
   SUBAGENT_META_TYPE,
   SUBAGENT_STATUS_TYPE,
@@ -50,7 +53,7 @@ import {
   preferUserBashExtension,
   preferUserPowerShellExtension,
 } from "./project-command-env";
-import { beginProjectCommandRun, projectCommandDiagnostics, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED } from "./project-command-evidence";
+import { beginProjectCommandRun, projectCommandDiagnostics, readProjectCommandOutcomes, takeProjectCommandRun, PROJECT_COMMAND_CLEANUP_UNCONFIRMED } from "./project-command-evidence";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
 import { SubagentQueue } from "./subagent-queue";
 import { addWorktree, removeWorktree } from "./worktree";
@@ -95,7 +98,7 @@ export interface SubagentController {
   steer(sessionId: string, message: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   /** A turn in a child's own chat ended: settles the run a restart cut off, if that is what the file holds. */
-  settleDirectTurn(sessionId: string, aborted: boolean, from?: number): void;
+  settleDirectTurn(sessionId: string, aborted: boolean, from: number): void;
 }
 
 type StoredSubagentExecution = {
@@ -136,41 +139,33 @@ const PARENT_IDLE_POLL_MS = 200;
  * A run prompts the SDK session its wrapper held at dispatch. The wrapper is idle while the run
  * waits in the queue, and one closed meanwhile (a project trust rebuild; the idle timer spares a
  * session with a run in the map) has disposed it: pi then persists none of the run's messages and
- * `lastAssistantStop()` reads no error, so a failed request read as completed with no output (#1590).
+ * the stop reason reader finds no error, so a failed request read as completed with no output (#1590).
  */
 const CLOSED_BEFORE_RUN = "Subagent session was closed before its run started. Start a new subagent instead.";
 
 const TURN_LIMIT_INSTRUCTION = "You have reached your turn limit. Wrap up immediately and provide your final answer now.";
 
 /**
- * How the last model request ended when `prompt()` resolved anyway: pi records a provider
- * failure, or a request stopped from the child's own chat, on the assistant message.
+ * The last model request in this run, whether or not pi projects it into model context.
  */
-function lastAssistantStop(sessionManager: { getEntries?: () => unknown }): { aborted?: true; error?: string } | undefined {
-  const entries = sessionManager.getEntries?.();
-  if (!Array.isArray(entries)) return undefined;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i] as { type?: unknown; message?: { role?: unknown; stopReason?: unknown; errorMessage?: unknown } };
-    if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
-    if (entry.message.stopReason === "aborted") return { aborted: true };
-    if (entry.message.stopReason !== "error") return undefined;
-    return { error: typeof entry.message.errorMessage === "string" && entry.message.errorMessage ? entry.message.errorMessage : "Provider returned an error" };
+function lastAssistant(entries: readonly SessionEntry[], from: number) {
+  for (let i = entries.length - 1; i >= from; i -= 1) {
+    const entry = entries[i];
+    if (entry.type === "message" && entry.message.role === "assistant") return entry.message;
   }
-  return undefined;
 }
 
-type RunMessage = { role?: unknown; stopReason?: unknown; content?: unknown };
-
-function messageText(message: RunMessage): string {
-  if (!Array.isArray(message.content)) return typeof message.content === "string" ? message.content.trim() : "";
-  return message.content
-    .map((block: { type?: unknown; text?: unknown }) => (block?.type === "text" && typeof block.text === "string" ? block.text : ""))
-    .join("").trim();
+function assistantStop(message: ReturnType<typeof lastAssistant>): { aborted?: true; error?: string } | undefined {
+  if (message?.stopReason === "aborted") return { aborted: true };
+  if (message?.stopReason === "error") return { error: message.errorMessage || "Provider returned an error" };
 }
 
-type RunEntry = { type?: unknown; id?: unknown; targetId?: unknown; replacement?: { content?: unknown } | null; message?: RunMessage; customType?: unknown };
+function messageText(content: NonNullable<ContextEditEntry["replacement"]>["content"]): string {
+  if (typeof content === "string") return content.trim();
+  return content.map((block) => block.type === "text" ? block.text : "").join("").trim();
+}
 
-function unconfirmedCleanup(entries: readonly RunEntry[], from: number): { processCleanupUnconfirmed?: true } {
+function unconfirmedCleanup(entries: readonly SessionEntry[], from: number): { processCleanupUnconfirmed?: true } {
   return entries.slice(from).some((entry) => entry.type === "custom" && entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED)
     ? { processCleanupUnconfirmed: true }
     : {};
@@ -188,38 +183,45 @@ function unconfirmedCleanup(entries: readonly RunEntry[], from: number): { proce
  * partial output. The session's entries are append-only, so compaction during the run keeps
  * earlier answers, and a resumed run never reports an earlier run's text.
  */
-function runReport(sessionManager: { getEntries?: () => unknown }, from: number, normalEnd: boolean): Pick<SubagentRunInfo, "result" | "reportStatus"> {
-  const entries = sessionManager.getEntries?.();
-  if (!Array.isArray(entries)) return {};
-  const runEntries = (entries as RunEntry[]).slice(from);
+function runReport(entries: readonly SessionEntry[], from: number, normalEnd: boolean, direct = false): Pick<SubagentRunInfo, "result" | "reportStatus"> {
+  const runEntries = entries.slice(from);
   // An edit always follows its target, so the run's own range holds every edit of its messages.
-  const edits = new Map<unknown, RunEntry["replacement"]>();
-  for (const entry of runEntries) if (entry?.type === "context_edit") edits.set(entry.targetId, entry.replacement);
-  const messages = runEntries.flatMap((entry): RunMessage[] => {
-    if (entry?.type !== "message" || entry.message?.role !== "assistant") return [];
-    if (!edits.has(entry.id)) return [entry.message];
+  const edits = new Map<string, ContextEditEntry["replacement"]>();
+  for (const entry of runEntries) if (entry.type === "context_edit") edits.set(entry.targetId, entry.replacement);
+  const messages = runEntries.flatMap((entry) => {
+    if (entry.type !== "message" || entry.message.role !== "assistant") return [];
     const replacement = edits.get(entry.id);
-    if (!replacement) return [];
-    const content = typeof replacement.content === "string" ? [{ type: "text", text: replacement.content }] : replacement.content;
-    return [{ ...entry.message, content }];
+    return replacement === null ? [] : [{ ...entry.message, content: replacement?.content ?? entry.message.content }];
   });
+  const final = messages.at(-1);
+  if (direct) {
+    // Match pi's copy behavior within this turn: skip textless non-final replies.
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      const text = messageText(message.content);
+      if (text) return { result: text, reportStatus: reportStatus(message.stopReason, normalEnd && message === final) };
+      if (message.stopReason === "stop") break;
+    }
+    return {};
+  }
   let last = messages.length - 1;
   // `getLastAssistantText()` passes over a request stopped before any output.
   while (last >= 0 && messages[last].stopReason === "aborted" && Array.isArray(messages[last].content) &&
-    (messages[last].content as unknown[]).length === 0) last -= 1;
-  const final = messages.at(-1);
-  const finalText = final ? messageText(final) : "";
+    messages[last].content.length === 0) last -= 1;
+  const finalText = final ? messageText(final.content) : "";
   const texts = messages.flatMap((message, index) => {
     const answer = index === last || (message.stopReason !== "error" && message.stopReason !== "aborted" &&
-      !(Array.isArray(message.content) && message.content.some((block: { type?: unknown }) => block?.type === "toolCall")));
-    const text = answer ? (message === final ? finalText : messageText(message)) : "";
+      !(Array.isArray(message.content) && message.content.some((block) => block.type === "toolCall")));
+    const text = answer ? (message === final ? finalText : messageText(message.content)) : "";
     return text ? [text] : [];
   });
   if (!texts.length) return {};
-  const finalStop = final?.stopReason;
-  const reportStatus = finalText && (finalStop === "error" || finalStop === "aborted" || finalStop === "length")
-    ? "interrupted" : normalEnd && finalText && finalStop === "stop" ? "finished" : "unknown";
-  return { result: texts.join("\n\n"), reportStatus };
+  return { result: texts.join("\n\n"), reportStatus: finalText ? reportStatus(final?.stopReason, normalEnd) : "unknown" };
+}
+
+function reportStatus(stop: NonNullable<ReturnType<typeof lastAssistant>>["stopReason"] | undefined, normalEnd: boolean) {
+  if (stop === "error" || stop === "aborted" || stop === "length") return "interrupted";
+  return normalEnd && stop === "stop" ? "finished" : "unknown";
 }
 
 function turnLimitError(turnLimit: number, undelivered: readonly string[]): string {
@@ -508,8 +510,8 @@ export function blocksDirectSubagentMessage(sessionId: string): boolean {
   return subagentResumeReservations().has(sessionId) || getSubagentRuns().has(sessionId);
 }
 
-export function getLiveSubagentStatus(sessionId: string): SubagentRunInfo["status"] | undefined {
-  return getSubagentRuns().get(sessionId)?.run.status;
+export function getLiveSubagentRun(sessionId: string): SubagentRunInfo | undefined {
+  return getSubagentRuns().get(sessionId)?.run;
 }
 
 // Failed appends are not durable. Keep the true outcome for the lifetime of this server,
@@ -764,14 +766,15 @@ export function createSubagentController(
         const continuation = session?.waitForCompactionContinuation?.();
         if (continuation) await continuation;
         evidence = takeProjectCommandRun(manager);
-        const stop = stored.abortRequested ? undefined : lastAssistantStop(manager);
+        const entries = manager.getEntries();
+        const stop = stored.abortRequested ? undefined : assistantStop(lastAssistant(entries, runStart));
         const aborted = stored.abortRequested || stop?.aborted === true;
         const errorMessage = aborted ? undefined : stop?.error ?? limiter?.error();
         result = {
           ...initialRun,
           status: aborted ? "aborted" : errorMessage ? "failed" : "completed",
           completedAt: new Date().toISOString(),
-          ...runReport(manager, runStart, !aborted && !errorMessage),
+          ...runReport(entries, runStart, !aborted && !errorMessage),
           ...(errorMessage ? { error: errorMessage } : {}),
         };
       } catch (error) {
@@ -780,7 +783,7 @@ export function createSubagentController(
           ...initialRun,
           status: aborted ? "aborted" : "failed",
           completedAt: new Date().toISOString(),
-          ...runReport(manager, runStart, false),
+          ...runReport(manager.getEntries(), runStart, false),
           ...(!aborted ? { error: error instanceof Error ? error.message : String(error) } : {}),
         };
       } finally {
@@ -789,7 +792,7 @@ export function createSubagentController(
         signal?.removeEventListener("abort", handleParentAbort);
       }
       const entries = manager.getEntries();
-      return settle({ ...result, ...projectCommandDiagnostics(entries, runStart, evidence?.outcomes),
+      return settle({ ...result, ...projectCommandDiagnostics(evidence?.outcomes ?? readProjectCommandOutcomes(entries, runStart)),
         ...unconfirmedCleanup(entries, runStart),
         ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}) });
     };
@@ -1317,29 +1320,31 @@ export function createSubagentController(
     await wrapper.inner.abort();
   }
 
-  function settleDirectTurn(sessionId: string, aborted: boolean, from?: number): void {
+  function settleDirectTurn(sessionId: string, aborted: boolean, from: number): void {
     // A run in the map records its own result, and a settled run keeps its report.
     if (getSubagentRuns().has(sessionId)) return;
     const wrapper = dependencies.getSession(sessionId);
     if (!wrapper?.isAlive()) return;
     const manager = wrapper.inner.sessionManager;
     const evidence = takeProjectCommandRun(manager);
-    const run = readSubagentRun(manager.getEntries(), sessionId, wrapper.sessionFile);
-    if (!run || (run.status !== "running" && run.status !== "queued")) return;
-    const text = wrapper.inner.getLastAssistantText()?.trim();
-    const stop = aborted ? undefined : lastAssistantStop(manager);
     const entries = manager.getEntries();
-    const start = from ?? entries.length;
+    const run = readSubagentRun(entries, sessionId, wrapper.sessionFile);
+    if (!run || (run.status !== "running" && run.status !== "queued")) return;
+    const stop = aborted ? undefined : assistantStop(lastAssistant(entries, from));
     const error = aborted || stop?.aborted ? undefined : stop?.error;
-    const report = runReport(manager, start, !aborted && !stop?.aborted && !error);
+    const report = runReport(entries, from, !aborted && !stop?.aborted && !error, true);
+    const runStart = entries.findLastIndex(isSubagentLifecycleEntry) + 1;
+    const outcomes = readProjectCommandOutcomes(entries, runStart, from);
+    for (const [key, outcome] of evidence?.outcomes ?? readProjectCommandOutcomes(entries, from)) outcomes.set(key, outcome);
     recordResult(manager, {
       ...run,
       status: aborted || stop?.aborted ? "aborted" : error ? "failed" : "completed",
       completedAt: new Date().toISOString(),
-      ...(text ? { result: text, reportStatus: report.result === text ? report.reportStatus : "unknown" } : {}),
+      ...report,
       ...(error ? { error } : {}),
-      ...projectCommandDiagnostics(entries, start, evidence?.outcomes),
-      ...unconfirmedCleanup(entries, start),
+      // Replace the recovered snapshot even when a retry cleared every diagnostic.
+      commandDiagnostics: projectCommandDiagnostics(outcomes).commandDiagnostics,
+      ...unconfirmedCleanup(entries, from),
       ...(evidence?.cleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
     });
     dependencies.invalidateSessionList();

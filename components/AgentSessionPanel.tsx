@@ -265,6 +265,10 @@ function AgentRow({
     thinkingLevel,
     formatRelativeTime(session.modified, locale),
   ].filter(Boolean).join(" · ");
+  const reportLabel = !running && relation?.reportStatus ? t(`agentSwitcher.report.${relation.reportStatus}`) : undefined;
+  const diagnostics = !running ? relation?.commandDiagnostics : undefined;
+  const diagnosticsLabel = t("agentSwitcher.commandDiagnostics");
+  const diagnosticsDialog = useRef<HTMLDialogElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   // The row's height when Delete was clicked: a usage line makes it taller
   // than 56px, and the confirmation in its place keeps the list still.
@@ -338,8 +342,9 @@ function AgentRow({
           <AgentKindIcon kind={main ? "main" : side ? "side" : "subagent"} size={17} />
         </span>
         <span style={{ minWidth: 0 }}>
-          <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: selected ? 600 : 500 }} title={primary}>
-            {primary}
+          <span style={{ display: "flex", gap: 6, alignItems: "baseline" }}>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: selected ? 600 : 500 }} title={primary}>{primary}</span>
+            {reportLabel && <span title={reportLabel} style={{ minWidth: 0, maxWidth: "60%", flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, color: "var(--text-muted)" }}>{reportLabel}</span>}
           </span>
           <span style={{ display: "flex", alignItems: "baseline", gap: 4, marginTop: 2, minWidth: 0, whiteSpace: "nowrap", color: "var(--text-dim)", fontSize: 11 }} title={secondaryTitle}>
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", flexShrink: modelId && !main ? 0 : 1, maxWidth: modelId && !main ? "40%" : undefined }}>{secondary}</span>
@@ -349,17 +354,6 @@ function AgentRow({
             </>}
             {!main && thinkingLevel && <span style={{ flexShrink: 0 }}>· {thinkingLevel}</span>}
           </span>
-          {!running && relation && (relation.reportStatus || relation.commandDiagnostics?.length) ? (
-            <span style={{ display: "block", marginTop: 2, fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
-              {relation.reportStatus && <span style={{ display: "block" }}>{t(`agentSwitcher.report.${relation.reportStatus}`)}</span>}
-              {relation.commandDiagnostics?.map(({ exitCode, toolCallId }, index) => (
-                <span key={index} style={{ display: "block" }}>
-                  {exitCode === undefined ? t("agentSwitcher.commandFailed") : t("agentSwitcher.commandExitCode", { exitCode })}
-                  {toolCallId && <> · {t("agentSwitcher.commandCall", { toolCallId })}</>}
-                </span>
-              ))}
-            </span>
-          ) : null}
           {hasUsage(usage) && <UsageLine usage={usage} style={{ marginTop: 3 }} />}
         </span>
         <span style={{ display: "flex", alignItems: "center", gap: 6, color: (main || side) && !running ? "var(--text-dim)" : statusColor(status), fontSize: 11, whiteSpace: "nowrap" }}>
@@ -375,6 +369,29 @@ function AgentRow({
           )}
         </span>
       </button>
+      {!!diagnostics?.length && (
+        <>
+          <button type="button" aria-haspopup="dialog" aria-label={`${diagnosticsLabel}: ${diagnostics.length}`} title={diagnosticsLabel}
+            className="shrink-0 cursor-pointer self-center px-2 text-xs text-warning hover:bg-bg-hover focus-visible:bg-bg-hover"
+            onClick={() => diagnosticsDialog.current?.showModal()}>
+            <span aria-hidden="true">⚠ {diagnostics.length}</span>
+          </button>
+          <dialog ref={diagnosticsDialog} aria-label={diagnosticsLabel}
+            className="m-auto max-h-[75dvh] w-[min(28rem,90vw)] overflow-auto rounded-lg border border-border bg-panel p-4 text-text backdrop:bg-black/40"
+            onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+            <p className="font-medium">{diagnosticsLabel} · {primary}</p>
+            <ul className="my-3 space-y-2 text-sm [overflow-wrap:anywhere]">
+              {diagnostics.map(({ exitCode, toolCallId }, index) => (
+                <li key={index}>
+                  {exitCode === undefined ? t("agentSwitcher.commandFailed") : t("agentSwitcher.commandExitCode", { exitCode })}
+                  {toolCallId && <> · {t("agentSwitcher.commandCall", { toolCallId })}</>}
+                </li>
+              ))}
+            </ul>
+            <form method="dialog"><button type="submit" className="cursor-pointer rounded px-2 py-1 hover:bg-bg-hover">{t("chat.close")}</button></form>
+          </dialog>
+        </>
+      )}
       {onNewSideChat && (
         <RowSideButton title={t("sideChat.new")} disabled={newSideChatPending} onClick={onNewSideChat}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

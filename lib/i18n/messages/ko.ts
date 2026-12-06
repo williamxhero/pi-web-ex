@@ -270,6 +270,7 @@ export const koLocale: LocalePlugin = {
     "agentSwitcher.report.finished": "보고서 작성 완료",
     "agentSwitcher.report.interrupted": "중단된 보고서 텍스트",
     "agentSwitcher.report.unknown": "사용 가능한 텍스트(보고서 상태 알 수 없음)",
+    "agentSwitcher.commandDiagnostics": "명령 진단",
     "agentSwitcher.commandFailed": "프로젝트 명령 실패",
     "agentSwitcher.commandExitCode": "프로젝트 명령 실패(종료 코드 {exitCode})",
     "agentSwitcher.commandCall": "도구 호출 ID {toolCallId}",

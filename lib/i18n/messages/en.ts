@@ -270,6 +270,7 @@ export const enMessages = {
   "agentSwitcher.report.finished": "Report finished",
   "agentSwitcher.report.interrupted": "Interrupted report text",
   "agentSwitcher.report.unknown": "Available text (report status unknown)",
+  "agentSwitcher.commandDiagnostics": "Command diagnostics",
   "agentSwitcher.commandFailed": "Project command failed",
   "agentSwitcher.commandExitCode": "Project command failed (exit code {exitCode})",
   "agentSwitcher.commandCall": "Tool call ID {toolCallId}",

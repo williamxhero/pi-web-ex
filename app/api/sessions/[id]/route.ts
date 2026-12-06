@@ -9,7 +9,7 @@ import {
   invalidateSessionManagerCache,
   buildSessionContext,
 } from "@/lib/session-reader";
-import { getLiveRpcSession, renameRpcSession, subagentDisplayStatus } from "@/lib/rpc-manager";
+import { getLiveRpcSession, renameRpcSession, subagentDisplayRelation } from "@/lib/rpc-manager";
 import { projectTreeForResponse, toSummaryTree } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
@@ -19,7 +19,6 @@ import { readDiskRevision } from "@/lib/session-disk-revision";
 import { readStableLatestPage, readStableRequestedLeaf } from "@/lib/session-disk-snapshot";
 import { NO_STORE, noStoreRefusal } from "@/lib/session-ids-request";
 import { readSubagentRun, readSubagentSessionResources, subagentResultSummary } from "@/lib/subagents";
-import { getUnsavedSubagentResult } from "@/lib/subagent-runtime";
 import { readSideRelation, sideOwnEntries } from "@/lib/side-session";
 import { readSessionToolSelection } from "@/lib/session-tool-selection";
 import { isChatOnlyToolPolicy } from "@/lib/chat-only";
@@ -141,7 +140,7 @@ export async function GET(
       ? await resolveSessionIdByPath(header.parentSession)
       : undefined;
     const subagent = header
-      ? getUnsavedSubagentResult(header.id) ?? readSubagentRun(entries, header.id, filePath)
+      ? readSubagentRun(entries, header.id, filePath)
       : null;
     const side = !subagent && header ? readSideRelation(entries) : null;
     const subagentResources = readSubagentSessionResources(entries);
@@ -163,7 +162,7 @@ export async function GET(
         : "(no messages)",
       parentSessionId,
       ...(subagent
-        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagentDisplayStatus(header.id, subagent.status), ...subagentResultSummary(subagent), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
+        ? { relation: subagentDisplayRelation(header.id, { kind: "subagent", parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...subagentResultSummary(subagent), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}) }) }
         : side
           ? { relation: { kind: "side" as const, ...side } }
           : header.parentSession

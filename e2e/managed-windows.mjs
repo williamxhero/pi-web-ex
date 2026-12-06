@@ -198,6 +198,8 @@ await withAcceptanceCleanup(async()=>{
      assert.deepEqual(detail.info?.relation?.commandDiagnostics,diagnostics);
    }
    if(mode==='failure'){
+     assert.equal(detail.info?.relation?.status,'completed');
+     assert.equal(detail.info?.relation?.reportStatus,'finished');
      assert.equal(result.isError,true);
      assert.equal(final.relation.commandDiagnostics[0].exitCode,7);
      for(const token of ['fixture-stdout','fixture-stderr','Command exited with code 7'])assert.ok(text.includes(token),text);

@@ -11,7 +11,7 @@ import { getProjectTrustStatus } from "./project-trust";
 import { disabledBuiltInSubagents } from "./subagent-settings";
 import { PRESET_READ_ONLY } from "./tool-presets";
 import type { SessionEntry, SubagentSessionStatus } from "./types";
-import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED, readProjectCommandDiagnostic, type ProjectCommandDiagnostic } from "./project-command-evidence";
+import { PROJECT_COMMAND_CLEANUP_UNCONFIRMED, projectCommandDiagnostics, readProjectCommandDiagnostic, readProjectCommandOutcomes, type ProjectCommandDiagnostic } from "./project-command-evidence";
 import { isThinkingLevel } from "./thinking-levels";
 import { isRecord } from "./is-record";
 
@@ -1037,12 +1037,15 @@ export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSumma
   };
 }
 
+export function isSubagentLifecycleEntry(entry: SessionEntry): boolean {
+  return entry.type === "custom" && (entry.customType === SUBAGENT_RESULT_TYPE || entry.customType === SUBAGENT_STATUS_TYPE);
+}
+
 export function readSubagentRun(entries: readonly SessionEntry[], sessionId: string, sessionPath: string): SubagentRunInfo | null {
   const data = subagentMetadataData(entries);
   if (!data) return null;
-  const lifecycleEntry = [...entries].reverse().find((entry) =>
-    entry.type === "custom" && (entry.customType === SUBAGENT_RESULT_TYPE || entry.customType === SUBAGENT_STATUS_TYPE)
-  );
+  const lifecycleIndex = entries.findLastIndex(isSubagentLifecycleEntry);
+  const lifecycleEntry = entries[lifecycleIndex];
   const resultEntry = lifecycleEntry?.type === "custom" && lifecycleEntry.customType === SUBAGENT_RESULT_TYPE
     ? lifecycleEntry
     : undefined;
@@ -1080,7 +1083,9 @@ export function readSubagentRun(entries: readonly SessionEntry[], sessionId: str
     ...(result && typeof result.completedAt === "string" ? { completedAt: result.completedAt } : {}),
     ...(result && typeof result.result === "string" ? { result: result.result } : {}),
     ...(result && typeof result.result === "string" && result.result.trim() ? { reportStatus } : {}),
-    ...(diagnostics.length ? { commandDiagnostics: diagnostics } : {}),
+    ...(statusData?.version === 1 && (persistedStatus === "queued" || persistedStatus === "running")
+      ? projectCommandDiagnostics(readProjectCommandOutcomes(entries, lifecycleIndex + 1))
+      : diagnostics.length ? { commandDiagnostics: diagnostics } : {}),
     ...(result && typeof result.error === "string" ? { error: result.error } : {}),
     ...(typeof data.worktreePath === "string" ? { worktreePath: data.worktreePath } : {}),
     ...(typeof data.worktreeBranch === "string" ? { worktreeBranch: data.worktreeBranch } : {}),

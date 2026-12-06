@@ -16,7 +16,7 @@ import { skillExpansionToCommand } from "./slash-display";
 import { sessionReferencesAsMentions } from "./session-reference-block";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { resolveProject, type ProjectInfo } from "./worktree";
-import { readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
+import { isSubagentLifecycleEntry, readSubagentRun, subagentResultSummary, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { SESSION_ID_PATTERN } from "./session-ui-state-shared";
@@ -96,8 +96,8 @@ function readBoundedTailLines(filePath: string, maxBytes: number): string[] {
 function parseSessionEntries(lines: readonly string[]): SessionEntry[] {
   return lines.flatMap((line) => {
     try {
-      const entry = JSON.parse(line) as SessionEntry;
-      return [entry];
+      const entry: unknown = JSON.parse(line);
+      return isRecord(entry) ? [entry as unknown as SessionEntry] : [];
     } catch {
       return [];
     }
@@ -154,10 +154,20 @@ function readSessionRelationEntries(filePath: string): SessionEntry[] {
   ));
   if (!isSubagent) return prefixEntries;
 
-  return [
-    ...prefixEntries,
-    ...parseSessionEntries(readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES)),
-  ];
+  let bytes = SESSION_RESULT_MAX_BYTES;
+  let tail = parseSessionEntries(readBoundedTailLines(filePath, bytes));
+  if (!tail.some(isSubagentLifecycleEntry)) {
+    // A large result line or an unfinished run can fill the tail window.
+    // Grow only on a miss, up to the existing per-file session cache budget.
+    const limit = Math.min(sessionFileStats(filePath)?.bytes ?? 0, SM_CACHE_LIMITS.maxFileBytes);
+    while (bytes < limit) {
+      bytes = Math.min(bytes * 2, limit);
+      const lines = readBoundedTailLines(filePath, bytes);
+      tail = parseSessionEntries(lines.filter((line) => /"customType"\s*:\s*"pi-web:(?:subagent|project-command)/.test(line)));
+      if (tail.some(isSubagentLifecycleEntry)) break;
+    }
+  }
+  return [...prefixEntries, ...tail];
 }
 
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
@@ -191,7 +201,7 @@ export function mergeSessionLists(
   return [...byId.values()].sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
-type ScannedSubagent = NonNullable<ReturnType<typeof readSubagentRun>>;
+type ScannedSubagent = Extract<SessionInfo["relation"], { kind: "subagent" }>;
 type ScannedSide = NonNullable<ReturnType<typeof readSideRelation>>;
 
 /**
@@ -216,7 +226,12 @@ function resolveScannedSessionRelation(
   if (cached !== undefined) return { originSessionId, ...cached };
   try {
     const relationEntries = readSessionRelationEntries(scanned.path);
-    const subagent = readSubagentRun(relationEntries, scanned.id, scanned.path);
+    const run = readSubagentRun(relationEntries, scanned.id, scanned.path);
+    const subagent: ScannedSubagent | null = run ? {
+      kind: "subagent", parentSessionId: run.parentSessionId, profile: run.profile, description: run.description,
+      status: run.status, ...subagentResultSummary(run),
+      ...(run.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true } : {}),
+    } : null;
     const side = subagent ? null : readSideRelation(relationEntries);
     const resolved = { subagent, side };
     scannedSubagentRuns.set(scanned, resolved);
@@ -266,7 +281,7 @@ function mapScannedSession(
       : catalogFirstMessage(scanned.firstMessage || "(no messages)"),
     parentSessionId: originSessionId,
     ...(subagent
-      ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...subagentResultSummary(subagent), ...(subagent.processCleanupUnconfirmed ? { processCleanupUnconfirmed: true as const } : {}) } }
+      ? { relation: subagent }
       : side
         ? { relation: { kind: "side" as const, ...side } }
         : scanned.parentSessionPath

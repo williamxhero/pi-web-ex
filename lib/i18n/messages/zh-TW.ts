@@ -270,6 +270,7 @@ export const zhTWLocale: LocalePlugin = {
     "agentSwitcher.report.finished": "報告已完成",
     "agentSwitcher.report.interrupted": "中斷的報告片段",
     "agentSwitcher.report.unknown": "可用文字（報告狀態未知）",
+    "agentSwitcher.commandDiagnostics": "命令診斷",
     "agentSwitcher.commandFailed": "專案命令失敗",
     "agentSwitcher.commandExitCode": "專案命令失敗（結束代碼 {exitCode}）",
     "agentSwitcher.commandCall": "工具呼叫 ID {toolCallId}",

@@ -1,3 +1,6 @@
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isRecord } from "./is-record";
+
 // Host-written session entries, separate from extension tool results or displayed output.
 export const PROJECT_COMMAND_CLEANUP_UNCONFIRMED = "pi-web:project-command-cleanup-unconfirmed";
 export const PROJECT_COMMAND_OUTCOME = "pi-web:project-command-outcome";
@@ -5,34 +8,31 @@ export const PROJECT_COMMAND_OUTCOME = "pi-web:project-command-outcome";
 export type ProjectCommandOutcome = { key: string; exitCode?: number; failed: boolean; toolCallId?: string };
 export type ProjectCommandDiagnostic = Pick<ProjectCommandOutcome, "exitCode" | "toolCallId">;
 
-export function readProjectCommandDiagnostic(value: object): ProjectCommandDiagnostic {
-  const { exitCode, toolCallId } = value as Record<string, unknown>;
+export function readProjectCommandDiagnostic(value: Record<string, unknown>): ProjectCommandDiagnostic {
+  const { exitCode, toolCallId } = value;
   return {
     ...(typeof exitCode === "number" && Number.isInteger(exitCode) ? { exitCode } : {}),
     ...(typeof toolCallId === "string" && toolCallId ? { toolCallId } : {}),
   };
 }
-type EvidenceEntry = { type?: unknown; customType?: unknown; data?: unknown };
 
-function readProjectCommandOutcomes(entries: readonly EvidenceEntry[], from: number) {
-  const outcomes = new Map<string, Record<string, unknown>>();
-  for (let i = from; i < entries.length; i += 1) {
+export function readProjectCommandOutcomes(entries: readonly SessionEntry[], from: number, to = entries.length) {
+  const outcomes = new Map<string, ProjectCommandOutcome>();
+  for (let i = from; i < to; i += 1) {
     const entry = entries[i];
-    if (entry?.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !entry.data || typeof entry.data !== "object") continue;
-    const outcome = entry.data as Record<string, unknown>;
-    if (typeof outcome.key !== "string" || typeof outcome.failed !== "boolean") continue;
-    outcomes.set(outcome.key, outcome);
+    if (entry.type !== "custom" || entry.customType !== PROJECT_COMMAND_OUTCOME || !isRecord(entry.data)) continue;
+    const { key, failed } = entry.data;
+    if (typeof key !== "string" || typeof failed !== "boolean") continue;
+    outcomes.set(key, { key, failed, ...readProjectCommandDiagnostic(entry.data) });
   }
   return outcomes;
 }
 
 export function projectCommandDiagnostics(
-  entries: readonly EvidenceEntry[],
-  from: number,
-  live?: ReadonlyMap<string, ProjectCommandOutcome>,
+  outcomes: ReadonlyMap<string, ProjectCommandOutcome>,
 ): { commandDiagnostics?: ProjectCommandDiagnostic[] } {
   const diagnostics: ProjectCommandDiagnostic[] = [];
-  for (const outcome of (live ?? readProjectCommandOutcomes(entries, from)).values()) {
+  for (const outcome of outcomes.values()) {
     if (outcome.failed) diagnostics.push(readProjectCommandDiagnostic(outcome));
   }
   return diagnostics.length ? { commandDiagnostics: diagnostics } : {};

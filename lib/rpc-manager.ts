@@ -21,7 +21,6 @@ import type {
   SessionEntry,
   SessionInfo,
   SessionMessageEntry,
-  SubagentSessionStatus,
 } from "./types";
 import { WebPluginHost } from "./web-plugins";
 import { getLoopToDoneState } from "./loop-to-done-toolbar";
@@ -49,7 +48,7 @@ import {
 } from "./side-session";
 import { SIDE_BOUNDARY_MESSAGE_TYPE } from "./session-family";
 import { createSideChatToolPolicyExtension } from "./side-tool-policy";
-import { createSubagentController, getLiveSubagentStatus, getUnsavedSubagentResult } from "./subagent-runtime";
+import { createSubagentController, getLiveSubagentRun, getUnsavedSubagentResult } from "./subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt, isChatOnlyToolPolicy, loadsExtraSessionResources } from "./chat-only";
@@ -420,35 +419,28 @@ function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefine
   return Number.isNaN(timestamp) ? undefined : timestamp;
 }
 
-function liveSubagentDisplayStatus(sessionId: string): SubagentSessionStatus | undefined {
-  if (getRegistry().get(sessionId)?.isRunning()) return "running";
-  return getLiveSubagentStatus(sessionId);
-}
+type SubagentRelation = Extract<SessionInfo["relation"], { kind: "subagent" }>;
 
-/**
- * A subagent's status as the session list and viewer show it. Only this process can finish a
- * run, so a running wrapper or the live run map decides; a persisted `running` / `queued` with
- * neither was left by a process that stopped mid-run and reads as `interrupted`, as
- * `get_subagent_result` reports it. Applied per response, never to the cached scan.
- */
-export function subagentDisplayStatus(sessionId: string, persisted: SubagentSessionStatus): SubagentSessionStatus {
-  return liveSubagentDisplayStatus(sessionId) ?? getUnsavedSubagentResult(sessionId)?.status ?? settleOrphanedSubagentStatus(persisted);
+/** Apply process-local evidence per response. Cached rows keep the persisted snapshot. */
+export function subagentDisplayRelation(sessionId: string, relation: SubagentRelation): SubagentRelation {
+  const current = getLiveSubagentRun(sessionId) ?? getUnsavedSubagentResult(sessionId);
+  const status = current?.status ?? (getRegistry().get(sessionId)?.isRunning() ? "running" : settleOrphanedSubagentStatus(relation.status));
+  if (!current) return status === relation.status ? relation : { ...relation, status };
+  const { reportStatus, commandDiagnostics } = subagentResultSummary(current);
+  return {
+    ...relation,
+    status,
+    reportStatus,
+    commandDiagnostics,
+    processCleanupUnconfirmed: relation.processCleanupUnconfirmed ?? current.processCleanupUnconfirmed,
+  };
 }
 
 export function withSubagentDisplayStatus(sessions: SessionInfo[]): SessionInfo[] {
   return sessions.map((session) => {
-    const relation = session.relation;
-    if (relation?.kind !== "subagent") return session;
-    const liveStatus = liveSubagentDisplayStatus(session.id);
-    const unsaved = getUnsavedSubagentResult(session.id);
-    const status = liveStatus ?? unsaved?.status ?? settleOrphanedSubagentStatus(relation.status);
-    if (!unsaved && status === relation.status) return session;
-    return { ...session, relation: {
-      ...relation,
-      status,
-      ...(unsaved && { reportStatus: undefined, commandDiagnostics: undefined, ...subagentResultSummary(unsaved) }),
-      processCleanupUnconfirmed: relation.processCleanupUnconfirmed ?? unsaved?.processCleanupUnconfirmed,
-    } };
+    if (session.relation?.kind !== "subagent") return session;
+    const relation = subagentDisplayRelation(session.id, session.relation);
+    return relation === session.relation ? session : { ...session, relation };
   });
 }
 
