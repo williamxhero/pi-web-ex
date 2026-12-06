@@ -75,7 +75,7 @@ await withAcceptanceCleanup(async()=>{
  json('models.json',{providers:{acceptance:{baseUrl:`http://127.0.0.1:${modelPort}/v1`,api:'openai-completions',apiKey:'ONLY_A_LOCAL_PLACEHOLDER',models:[{id:'fixture'}]}}});
  const probe=createServer(), port=await listen(probe);await new Promise(r=>probe.close(r));
  assert.equal(process.platform,'win32');
- const startServer=()=>spawn(process.execPath,[join(root,'node_modules/next/dist/bin/next'),'dev','-H','127.0.0.1','-p',String(port)],{cwd:root,windowsHide:true,env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|userprofile|home|temp|tmp|os|systemdrive|playwright_browsers_path|pi_web_t44_(copy|pi_host|skill_root|evidence|path))$/i.test(k))),PI_CODING_AGENT_DIR:agent,PI_WEB_PASSWORD:'',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
+ const startServer=()=>spawn(process.execPath,[join(root,'node_modules/next/dist/bin/next'),'dev','-H','127.0.0.1','-p',String(port)],{cwd:root,windowsHide:true,env:{...Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|userprofile|home|temp|tmp|os|systemdrive|playwright_browsers_path|next_font_google_mocked_responses|pi_web_t44_(copy|pi_host|skill_root|evidence|path))$/i.test(k))),PI_CODING_AGENT_DIR:agent,PI_WEB_PASSWORD:'',NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  const connectLogs=()=>{server.stdout.pipe(log,{end:false});server.stderr.pipe(log,{end:false});};
  server=startServer(); connectLogs();
  const base=`http://127.0.0.1:${port}`;
@@ -203,6 +203,25 @@ await withAcceptanceCleanup(async()=>{
      assert.equal(result.isError,true);
      assert.equal(final.relation.commandDiagnostics[0].exitCode,7);
      for(const token of ['fixture-stdout','fixture-stderr','Command exited with code 7'])assert.ok(text.includes(token),text);
+     if(process.env.PI_WEB_CHECK_DIAGNOSTICS_DIALOG==='1'){
+       const {chromium}=await import(pathToFileURL(join(root,'node_modules/playwright/index.mjs')));
+       browser=await chromium.launch({headless:true,timeout:10000,executablePath:process.env.PI_WEB_TEST_CHROMIUM});
+       const page=await browser.newPage({locale:'en-US'});
+       page.setDefaultTimeout(10000);
+       await page.goto(base+'/?session='+parent,{waitUntil:'domcontentloaded',timeout:30000});
+       await page.getByRole('button',{name:/^Agents/i}).first().click();
+       const trigger=page.getByRole('button',{name:'Command diagnostics: 1',exact:true});
+       await trigger.press('Enter');
+       const dialog=page.getByRole('dialog',{name:'Command diagnostics',exact:true});
+       await dialog.getByText('Project command failed (exit code 7) · Tool call ID call_pid_fixture',{exact:true}).waitFor();
+       await page.keyboard.press('Escape');
+       await dialog.waitFor({state:'hidden'});
+       assert.equal(await trigger.evaluate(button=>button===document.activeElement),true);
+       await trigger.press('Enter');
+       await dialog.getByRole('button',{name:'Close',exact:true}).click();
+       await dialog.waitFor({state:'hidden'});
+       console.log('PASS Agents diagnostics dialog exposes the exit code and call ID, closes, and restores keyboard focus');
+     }
    }else if(mode==='interaction'){
      assert.ok(authRequests>0&&unauthorized===authRequests,'the fixture must issue a real authentication challenge');
      assert.equal(result.isError,true);

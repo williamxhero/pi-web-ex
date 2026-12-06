@@ -73,14 +73,14 @@ function readBoundedLines(filePath: string, maxBytes: number, maxLines: number):
   }
 }
 
-function readBoundedTailLines(filePath: string, maxBytes: number): { lines: string[]; complete: boolean } {
+function readBoundedTailLines(filePath: string, maxBytes: number, from = 0): { lines: string[]; complete: boolean } {
   const fd = openSync(filePath, "r");
   try {
     const fileSize = fstatSync(fd).size;
-    const start = Math.max(0, fileSize - maxBytes);
+    const start = Math.max(from, fileSize - maxBytes);
     const buffer = Buffer.allocUnsafe(fileSize - start);
     const bytesRead = readSync(fd, buffer, 0, buffer.length, start);
-    if (bytesRead === 0) return { lines: [], complete: start === 0 };
+    if (bytesRead === 0) return { lines: [], complete: start === from };
 
     const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
     if (start > 0) {
@@ -89,7 +89,7 @@ function readBoundedTailLines(filePath: string, maxBytes: number): { lines: stri
       if (previousByte[0] !== 0x0a) lines.shift();
     }
     if (lines.at(-1) === "") lines.pop();
-    return { lines: lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line), complete: start === 0 };
+    return { lines: lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line), complete: start === from };
   } finally {
     closeSync(fd);
   }
@@ -147,7 +147,7 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   return undefined;
 }
 
-function probeSessionRelation(filePath: string): { prefixEntries: SessionEntry[]; tail: SessionEntry[]; historyPending: boolean } {
+function probeSessionRelation(filePath: string, appendFrom?: number, knownCleanup = false): { prefixEntries: SessionEntry[]; tail: SessionEntry[]; historyPending: boolean } {
   const prefixEntries = parseSessionEntries(
     readBoundedLines(filePath, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES).slice(1),
   );
@@ -155,21 +155,53 @@ function probeSessionRelation(filePath: string): { prefixEntries: SessionEntry[]
     return { prefixEntries, tail: [], historyPending: false };
   }
 
-  const { lines, complete } = readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES);
+  const { lines, complete } = readBoundedTailLines(filePath, SESSION_RESULT_MAX_BYTES, appendFrom);
   const tail = parseSessionEntries(lines);
   // A recent lifecycle does not supersede older cleanup warnings. A partial
   // tail can settle the relation only when it proves both facts.
-  const historyPending = !complete && !(tail.some(isSubagentLifecycleEntry) && tail.some(isSubagentCleanupWarning));
+  const historyPending = !complete && !(tail.some(isSubagentLifecycleEntry) && (knownCleanup || tail.some(isSubagentCleanupWarning)));
   return { prefixEntries, tail, historyPending };
 }
 
-async function scanSessionRelationHistory(filePath: string): Promise<SessionEntry[]> {
+function foldSessionRelation(previous: SessionEntry[] = []) {
   // Keep the latest lifecycle, the latest valid outcome per key since then, and any
   // durable cleanup warning. A resumed run supersedes the previous run's outcomes.
   let lifecycle: SessionEntry | undefined;
   let cleanup: SessionEntry | undefined;
   const outcomes = new Map<string, SessionEntry>();
-  await scanSessionLines(filePath, (line) => foldRelationLine(line.toString("utf8")), {
+  for (const entry of previous) add(entry);
+  return {
+    add,
+    entries: () => [...(cleanup ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()],
+  };
+
+  function add(entry: SessionEntry) {
+    if (entry.type !== "custom") return;
+    if (isSubagentLifecycleEntry(entry)) {
+      // The bounded tail may have parsed a whole report. Keep only the same
+      // presence marker as the streaming scan before retaining this lifecycle.
+      lifecycle = isRecord(entry.data) && typeof entry.data.result === "string"
+        ? { ...entry, data: { ...entry.data, result: entry.data.result.trim() ? "x" : "" } }
+        : entry;
+      outcomes.clear();
+      if (isSubagentCleanupWarning(entry)) {
+        cleanup = { ...entry, customType: PROJECT_COMMAND_CLEANUP_UNCONFIRMED, data: undefined };
+      }
+    } else if (entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED) {
+      cleanup = entry;
+    } else if (entry.customType === PROJECT_COMMAND_OUTCOME && isRecord(entry.data)) {
+      const { key, failed } = entry.data;
+      if (typeof key === "string" && typeof failed === "boolean") outcomes.set(key, entry);
+    }
+  }
+}
+
+async function scanSessionRelationHistory(filePath: string, size: number, start: number, previous?: SessionEntry[]): Promise<SessionEntry[]> {
+  const history = foldSessionRelation(previous);
+  const foldLine = (line: string) => {
+    for (const entry of parseSessionEntries([line])) history.add(entry);
+  };
+  await scanSessionLines(filePath, (line) => foldLine(line.toString("utf8")), {
     classify(prefix) {
       if (isSessionResultPrefix(prefix)) return "project";
       return /^\s*\{\s*"type"\s*:\s*"custom"\s*,\s*"customType"\s*:\s*"pi-web:(?:subagent-status|project-command-)/.test(prefix.toString("utf8"))
@@ -179,29 +211,11 @@ async function scanSessionRelationHistory(filePath: string): Promise<SessionEntr
       const result = projectSessionResult();
       return {
         push: result.push,
-        finish: () => foldRelationLine(result.finish()),
+        finish: () => foldLine(result.finish()),
       };
     },
-  });
-  return [...(cleanup ? [cleanup] : []), ...(lifecycle ? [lifecycle] : []), ...outcomes.values()];
-
-  function foldRelationLine(line: string) {
-    for (const entry of parseSessionEntries([line])) {
-      if (entry.type !== "custom") continue;
-      if (isSubagentLifecycleEntry(entry)) {
-        lifecycle = entry;
-        outcomes.clear();
-        if (isSubagentCleanupWarning(entry)) {
-          cleanup = { ...entry, customType: PROJECT_COMMAND_CLEANUP_UNCONFIRMED, data: undefined };
-        }
-      } else if (entry.customType === PROJECT_COMMAND_CLEANUP_UNCONFIRMED) {
-        cleanup = entry;
-      } else if (entry.customType === PROJECT_COMMAND_OUTCOME && isRecord(entry.data)) {
-        const { key, failed } = entry.data;
-        if (typeof key === "string" && typeof failed === "boolean") outcomes.set(key, entry);
-      }
-    }
-  }
+  }, { start, end: size });
+  return history.entries();
 }
 
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
@@ -246,7 +260,54 @@ type ScannedRelations = { subagent: ScannedSubagent | null; side: ScannedSide | 
  * key: every list rebuild re-read ~140 subagent files synchronously (~36 ms of
  * blocked event loop) though only the session that just ran had changed.
  */
-const scannedRelations = new WeakMap<ScannedSessionInfo, ScannedRelations | Promise<ScannedRelations>>();
+const scannedRelations = new WeakMap<ScannedSessionInfo, ScannedRelations>();
+type RelationRevision = { size: number; token: string | null; identity: string; head: Buffer; tail: Buffer };
+type RecoveredRelation = { revision: RelationRevision; history: SessionEntry[]; relation: ScannedRelations };
+const recoveredRelations = new Map<string, RecoveredRelation>();
+const pendingRelations = new Map<string, Promise<ScannedRelations & { historyPending?: true }>>();
+const RELATION_CACHE_LIMIT = 256;
+const RELATION_CACHE_ENTRY_BYTES = 64 * 1024;
+const RELATION_APPEND_SAMPLE_BYTES = 512;
+
+/** Sample both ends of the previously recovered prefix, as the list index does. */
+function probeRelationRevision(path: string, previous?: RelationRevision) {
+  const fd = openSync(path, "r");
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    const size = Number(stats.size);
+    const identity = `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
+    const token = sessionDiskRevision(stats);
+    const head = sample(0, Math.min(size, RELATION_APPEND_SAMPLE_BYTES));
+    const tail = sampleEnd(size);
+    const append = previous && stats.ino !== BigInt(0) && size > previous.size && identity === previous.identity &&
+      previous.tail.at(-1) === 0x0a && head.subarray(0, previous.head.length).equals(previous.head) &&
+      sampleEnd(previous.size).equals(previous.tail);
+    return { revision: { size, token, identity, head, tail }, append };
+
+    function sample(position: number, length: number) {
+      const bytes = Buffer.allocUnsafe(length);
+      return bytes.subarray(0, readSync(fd, bytes, 0, length, position));
+    }
+    function sampleEnd(end: number) {
+      const length = Math.min(end, RELATION_APPEND_SAMPLE_BYTES);
+      return sample(end - length, length);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function rememberRecoveredRelation(path: string, recovered: RecoveredRelation) {
+  recoveredRelations.delete(path);
+  // In addition to the path limit, bound the projected lifecycle and outcomes
+  // retained for each path. The row cache can still serve this exact revision.
+  if (Buffer.byteLength(JSON.stringify(recovered.history)) > RELATION_CACHE_ENTRY_BYTES) return;
+  recoveredRelations.set(path, recovered);
+  if (recoveredRelations.size > RELATION_CACHE_LIMIT) {
+    const oldest = recoveredRelations.keys().next().value;
+    if (oldest !== undefined) recoveredRelations.delete(oldest);
+  }
+}
 
 function buildScannedRelations(scanned: ScannedSessionInfo, entries: SessionEntry[]): ScannedRelations {
   const run = readSubagentRun(entries, scanned.id, scanned.path);
@@ -266,28 +327,59 @@ async function resolveScannedSessionRelation(
   if (!scanned.parentSessionPath) return empty;
 
   const cached = scannedRelations.get(scanned);
-  if (cached && (!(cached instanceof Promise) || !deferHistory)) return cached;
+  if (cached) return cached;
 
   try {
-    const { prefixEntries, tail, historyPending } = probeSessionRelation(scanned.path);
-    if (!historyPending || deferHistory) {
-      const relation = buildScannedRelations(scanned, [...prefixEntries, ...tail]);
-      if (historyPending) return { ...relation, historyPending: true };
-      if (!cached) scannedRelations.set(scanned, relation);
+    const path = scanned.path;
+    const key = sessionPathKey(path);
+    const recovered = recoveredRelations.get(key);
+    const { revision, append } = probeRelationRevision(path, recovered?.revision);
+    if (recovered && recovered.revision.token === revision.token) {
+      recoveredRelations.delete(key);
+      recoveredRelations.set(key, recovered);
+      scannedRelations.set(scanned, recovered.relation);
+      return recovered.relation;
+    }
+    const pendingKey = `${key}\0${revision.token}`;
+    const inFlight = pendingRelations.get(pendingKey);
+    if (inFlight && !deferHistory) return await reuse(inFlight);
+
+    const previous = append ? recovered : undefined;
+    const { prefixEntries, tail, historyPending } = probeSessionRelation(
+      path, previous?.revision.size, previous?.relation.subagent?.processCleanupUnconfirmed,
+    );
+    const fallback = () => ({ ...buildScannedRelations(scanned, [...prefixEntries, ...tail]), historyPending: true as const });
+
+    function settle(history: SessionEntry[]) {
+      const relation = buildScannedRelations(scanned, [...prefixEntries, ...history]);
+      // Only publish results for a stable snapshot. A competing revision must
+      // never inherit an offset or cleanup warning from a rewritten file.
+      if (sessionDiskRevision(statSync(path, { bigint: true })) !== revision.token) return fallback();
+      if (relation.subagent) rememberRecoveredRelation(key, { revision, history, relation });
       return relation;
     }
 
-    const pending = scanSessionRelationHistory(scanned.path).then((history) => {
-      const relation = buildScannedRelations(scanned, [...prefixEntries, ...history]);
-      scannedRelations.set(scanned, relation);
-      return relation;
-    });
-    scannedRelations.set(scanned, pending);
-    return await pending;
+    if (!historyPending) {
+      const history = foldSessionRelation(previous?.history);
+      for (const entry of tail) history.add(entry);
+      return await reuse(settle(history.entries()));
+    }
+    if (deferHistory) return fallback();
+
+    const pending = scanSessionRelationHistory(path, revision.size, previous?.revision.size ?? 0, previous?.history)
+      .then(settle)
+      .catch(fallback)
+      .finally(() => pendingRelations.delete(pendingKey));
+    pendingRelations.set(pendingKey, pending);
+    return await reuse(pending);
   } catch {
-    // Malformed or concurrently removed session: read it again next time.
-    if (!cached) scannedRelations.delete(scanned);
-    return empty;
+    return { ...empty, historyPending: true };
+  }
+
+  async function reuse(result: (ScannedRelations & { historyPending?: true }) | Promise<ScannedRelations & { historyPending?: true }>) {
+    const relation = await result;
+    if (!relation.historyPending) scannedRelations.set(scanned, relation);
+    return relation;
   }
 }
 
@@ -412,7 +504,9 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
     if ((globalThis.__piSessionListGeneration ?? 0) !== generation) {
       return listAllSessions();
     }
-    globalThis.__piSessionListCache = { data, ts: Date.now(), generation };
+    // A transient relation read failure can return a provisional row. Let the
+    // next full list retry without waiting for the list TTL.
+    if (!data.some((row) => row.detailsPending)) globalThis.__piSessionListCache = { data, ts: Date.now(), generation };
     return data;
   });
   const trackedPromise = loadPromise.finally(() => {
@@ -789,6 +883,7 @@ async function scanSessionLines<T>(
   filePath: string,
   visit: (line: Buffer) => T | undefined,
   filter?: { classify: (prefix: Buffer) => LineScanMode; project: () => LineProjection<T> },
+  range?: { start: number; end: number },
 ): Promise<T | undefined> {
   // Decide from the prefix before carrying a line across reads.
   const prefixBytes = SESSION_CUSTOM_PREFIX_BYTES;
@@ -801,9 +896,12 @@ async function scanSessionLines<T>(
     const chunk = Buffer.allocUnsafe(SESSION_ENTRY_SCAN_CHUNK_BYTES);
     // Copies of the current line's earlier pieces when it spans reads (the next read reuses `chunk`).
     let pending: Buffer[] = [];
-    for (;;) {
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    let position = range?.start ?? 0;
+    const end = range?.end ?? Infinity;
+    while (position < end) {
+      const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, end - position), position);
       if (bytesRead === 0) break;
+      position += bytesRead;
       const data = chunk.subarray(0, bytesRead);
       for (let start = 0; start < data.length;) {
         const newline = data.indexOf(0x0a, start);

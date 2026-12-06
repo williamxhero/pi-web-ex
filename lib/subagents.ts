@@ -1037,16 +1037,13 @@ export function subagentResultSummary(run: SubagentRunInfo): SubagentResultSumma
   };
 }
 
-// Catalogue rows cannot walk a large in-memory report on every request. The
-// writer records report status only when it has text. For legacy rows, sample
-// both ends, where trimming ordinarily finds text, within a fixed budget.
+// Current writers record status only when they have text. Check legacy text
+// within a fixed budget. Past it, even whitespace at both edges cannot rule
+// out text in the middle, so catalogue rows conservatively show unknown.
 function rowReportStatus(result: unknown, status: unknown): SubagentReportStatus | undefined {
-  if (typeof result !== "string") return undefined;
-  const known = status === "finished" || status === "interrupted" || status === "unknown" ? status : undefined;
-  const edgeChars = 4096;
-  if (result.length <= 2 * edgeChars) return result.trim() ? known ?? "unknown" : undefined;
-  if (known) return known;
-  return result.slice(0, edgeChars).trim() || result.slice(-edgeChars).trim() ? "unknown" : undefined;
+  if (typeof result !== "string" || !result.length) return undefined;
+  if (status === "finished" || status === "interrupted" || status === "unknown") return status;
+  return result.length > 8192 || result.trim() ? "unknown" : undefined;
 }
 
 export function subagentRowResultSummary(run: SubagentRunInfo): SubagentResultSummary {

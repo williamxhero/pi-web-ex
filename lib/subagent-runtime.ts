@@ -774,7 +774,8 @@ export function createSubagentController(
           ...initialRun,
           status: aborted ? "aborted" : errorMessage ? "failed" : "completed",
           completedAt: new Date().toISOString(),
-          ...runReport(entries, runStart, !aborted && !errorMessage),
+          // A queue refused by the limiter can fail the run after a complete answer.
+          ...runReport(entries, runStart, !aborted && !stop?.error),
           ...(errorMessage ? { error: errorMessage } : {}),
         };
       } catch (error) {

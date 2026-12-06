@@ -265,7 +265,8 @@ function AgentRow({
     thinkingLevel,
     formatRelativeTime(session.modified, locale),
   ].filter(Boolean).join(" · ");
-  const reportLabel = !running && relation?.reportStatus ? t(`agentSwitcher.report.${relation.reportStatus}`) : undefined;
+  const pendingStatus = !running && session.detailsPending && relation?.status === "interrupted";
+  const reportLabel = !running && !pendingStatus && relation?.reportStatus ? t(`agentSwitcher.report.${relation.reportStatus}`) : undefined;
   const diagnostics = !running ? relation?.commandDiagnostics : undefined;
   const diagnosticsLabel = t("agentSwitcher.commandDiagnostics");
   const diagnosticsDialog = useRef<HTMLDialogElement>(null);
@@ -359,7 +360,7 @@ function AgentRow({
         <span style={{ display: "flex", alignItems: "center", gap: 6, color: (main || side) && !running ? "var(--text-dim)" : statusColor(status), fontSize: 11, whiteSpace: "nowrap" }}>
           {(main || side) && !running ? (
             selected ? t("agentSwitcher.current") : null
-          ) : (
+          ) : pendingStatus ? null : (
             <>
               <StatusIcon status={status} />
               <span>{!running && relation?.processCleanupUnconfirmed

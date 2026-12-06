@@ -13,11 +13,12 @@ const { subagentFinalText, subagentToolDetails } = await jiti.import("@/lib/suba
 const { getLocalePlugin } = await jiti.import("@/lib/i18n/registry");
 const { translateMessage } = await jiti.import("@/lib/i18n/format");
 
-function session(id, result) {
+function session(id, result, detailsPending) {
   const time = "2026-01-01T00:00:00.000Z";
   return {
     path: `/tmp/${id}.jsonl`, id, cwd: "/tmp", created: time, modified: time, messageCount: 1, firstMessage: id,
     ...(result && { relation: { kind: "subagent", parentSessionId: "root", profile: "fixture", description: id, ...result } }),
+    ...(detailsPending && { detailsPending }),
   };
 }
 
@@ -29,6 +30,8 @@ test("Agents rows show the run outcome, report state and safe command references
       session("stopped", { status: "aborted", reportStatus: "interrupted" }),
       session("legacy", { status: "failed", reportStatus: "unknown" }),
       session("empty", { status: "completed" }),
+      session("pending", { status: "interrupted", reportStatus: "interrupted" }, true),
+      session("recovered", { status: "interrupted" }),
     ],
     onSelectSession() {}, onToggleSubagentTab() {}, onNewSideChat: async () => null, onDeleteSideChat: async () => null,
   })));
@@ -47,6 +50,8 @@ test("Agents rows show the run outcome, report state and safe command references
   assert.match(rows.find((row) => row.includes(">stopped</span>")), /Interrupted report text/);
   assert.match(rows.find((row) => row.includes(">legacy</span>")), /Available text \(report status unknown\)/);
   assert.doesNotMatch(rows.find((row) => row.includes(">empty</span>")), /report/i);
+  assert.doesNotMatch(rows.find((row) => row.includes(">pending</span>")), /interrupted/i);
+  assert.match(rows.find((row) => row.includes(">recovered</span>")), />Interrupted</);
 });
 
 for (const [locale, finished, interrupted, unknown, diagnostics, exit, call] of [
