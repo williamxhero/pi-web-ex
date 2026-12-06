@@ -339,7 +339,7 @@ async function readLines(
 	// once per chunk (not per line: a full scan of short lines stays as fast).
 	let read = [sample];
 	for await (const chunk of createReadStream(filePath, { start }) as AsyncIterable<Buffer>) {
-		const carried = pending;
+		let carried = pending;
 		let completed = 0;
 		let lineStart = 0;
 		while (lineStart < chunk.length) {
@@ -351,6 +351,21 @@ async function readLines(
 				pendingBytes + piece.length >= SESSION_CUSTOM_PREFIX_BYTES) {
 				const head = piece.subarray(0, SESSION_CUSTOM_PREFIX_BYTES - pendingBytes);
 				skippingResult = isSessionResultPrefix(pending.length ? Buffer.concat([...pending, head]) : head);
+				if (skippingResult && pendingBytes > 0) {
+					// Before classification, the carried bytes can already contain the
+					// delimiter and the start of the next record.
+					const bytes = Buffer.concat(pending);
+					const cr = bytes.indexOf(0x0d);
+					if (cr >= 0) {
+						offset += cr + 1;
+						read = keepLastBytes([...read, bytes.subarray(0, cr + 1)]);
+						pendingBytes -= cr + 1;
+						pending = pendingBytes ? [bytes.subarray(cr + 1)] : [];
+						carried = pending;
+						skippingResult = false;
+						continue;
+					}
+				}
 			}
 			if (skippingResult) {
 				// A raw CR ends the result in a legacy CR-delimited file. Keep any

@@ -442,7 +442,11 @@ async function buildSessionList(scanned: ScannedSessionInfo[], deferHistory = fa
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
   const sessions: SessionInfo[] = [];
-  for (const row of scanned) sessions.push(await mapScannedSession(row, pathToId, deferHistory));
+  const relationBatchSize = 8;
+  for (let offset = 0; offset < scanned.length; offset += relationBatchSize) {
+    const batch = scanned.slice(offset, offset + relationBatchSize);
+    sessions.push(...await Promise.all(batch.map((row) => mapScannedSession(row, pathToId, deferHistory))));
+  }
   return attachSessionProjectInfo(sessions);
 }
 
