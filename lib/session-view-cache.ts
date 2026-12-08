@@ -24,6 +24,8 @@ export interface SessionViewSnapshot {
 	diskRevision?: string;
 	/** A user-chosen branch or a bounded base page for restoring older history. */
 	historyView?: "branch" | "paged";
+	/** This view includes messages already displayed beyond its last persisted entry. */
+	liveTailPhase?: "waiting_model" | "running_command" | null;
 	hasBranches?: boolean;
 	hasConversation?: boolean;
 	toolNames?: string[];
@@ -175,7 +177,7 @@ export function setSessionViewSnapshot(snapshot: SnapshotInput): boolean {
 }
 
 function latestBudget(view?: SessionViewSnapshot): number {
-	return MAX_HOT_SESSION_BYTES - (view?.historyView ? snapshotBytes(view) : 0);
+	return MAX_HOT_SESSION_BYTES - (view && (view.historyView || view.liveTailPhase !== undefined) ? snapshotBytes(view) : 0);
 }
 
 export function sessionLatestSnapshotBudget(sessionId: string): number {
@@ -192,7 +194,7 @@ export function setSessionLatestSnapshot(snapshot: SnapshotInput): "stored" | "r
 	// Only trim an independently admissible latest page. A failed refresh
 	// must leave both the pinned view and any prior latest untouched.
 	if (bytes > MAX_HOT_SESSION_BYTES) return "refused";
-	if (!view?.historyView) return storeEntry(snapshot.sessionId, { view: latest }) ? "stored" : "refused";
+	if (!view || (!view.historyView && view.liveTailPhase === undefined)) return storeEntry(snapshot.sessionId, { view: latest }) ? "stored" : "refused";
 	const fitted = bytes <= budget ? latest : fitLatestSuffix(latest, budget);
 	return fitted && storeEntry(snapshot.sessionId, { view, latest: fitted }) ? "stored" : "pressure";
 }
@@ -231,7 +233,7 @@ function fitLatestSuffix(latest: SessionViewSnapshot, budget: number): SessionVi
 export function setSessionScrollHistoryView(sessionId: string, paged: boolean): void {
 	const entry = cache().get(sessionId);
 	if (!entry || entry.view.historyView === "branch" || paged === (entry.view.historyView === "paged")) return;
-	if (!paged && entry.latest) {
+	if (!paged && entry.latest && entry.view.liveTailPhase === undefined) {
 		storeEntry(sessionId, { view: entry.latest });
 	} else {
 		setSessionViewSnapshot({ ...entry.view, historyView: paged ? "paged" : undefined });

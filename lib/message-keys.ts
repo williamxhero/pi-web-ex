@@ -36,6 +36,21 @@ function sameMessage(live: AgentMessage, loaded: AgentMessage): boolean {
   return live.timestamp === loaded.timestamp;
 }
 
+/** A read may include only part of a displayed live tail. Retain the rest
+ * only when the entry anchor and every overlapping row agree in order. */
+export function remainingLiveMessages(
+  previous: { messages: AgentMessage[]; entryIds: string[] },
+  next: { messages: AgentMessage[]; entryIds: string[] },
+): AgentMessage[] {
+  const anchor = previous.entryIds.at(-1);
+  const start = anchor === undefined ? 0 : next.entryIds.indexOf(anchor) + 1;
+  if (anchor !== undefined && !start) return [];
+  const tail = previous.messages.slice(previous.entryIds.length);
+  const overlap = next.messages.slice(start);
+  if (overlap.length >= tail.length || !overlap.every((row, i) => sameMessage(tail[i], row))) return [];
+  return tail.slice(overlap.length);
+}
+
 /**
  * The aliases (entry id → key) once `next` replaces `previous`: those whose ids
  * are still loaded, plus one per live message of `previous` that the entries

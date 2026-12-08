@@ -880,6 +880,20 @@ test("collapses a displayed custom message from its header alone", () => {
   );
 });
 
+test("shows only the header and preview for a subagent completion notification by default", () => {
+  const html = renderMessage({
+    role: "custom",
+    customType: "pi-web:subagent-notification",
+    content: "Child agent completed",
+    display: true,
+    timestamp: Date.now(),
+  });
+
+  assert.match(html, /<button type="button" aria-expanded="false" title="Expand"/);
+  assert.match(html, /Child agent completed/);
+  assert.doesNotMatch(html, /markdown-custom-message/);
+});
+
 test("renders custom-message images as buttons that open a larger preview", () => {
   const html = renderMessage({
     role: "custom",

@@ -148,6 +148,9 @@ test("an idle message appends after the window and keeps the pages loaded above"
     assert.deepEqual(env.texts(), ["one", "two", "three", "four", "Build finished"]);
     assert.deepEqual(env.hook.result.entryIds, ["e1", "e2", "e3", "e4", "c1"], "entry ids stay parallel");
     assert.equal(env.server.reads.full, fullReads, "no full read put the newest window back");
+    const saved = getSessionViewSnapshot("A");
+    assert.equal(saved.messages.at(-1)?.content, "Build finished", "returning to the paged view can paint the received message immediately");
+    assert.deepEqual(saved.entryIds, ["e3", "e4", "c1"], "only the bounded base and the new entry are cached");
 
     await env.post("c2", custom("hidden", false));
     assert.equal(env.server.reads.tail, 1, "a message pi does not show reads nothing");

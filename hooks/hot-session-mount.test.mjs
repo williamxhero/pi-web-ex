@@ -65,15 +65,18 @@ test("switching away after sending and reopening a warm session shows the prompt
   };
   const base = context("Previous message", "base");
   const sent = user("Sent before switching away");
-  const committed = { ...base, messages: [...base.messages, sent], entryIds: ["base", "sent"] };
+  const answer = { role: "assistant", content: [{ type: "text", text: "Received before leaving" }], timestamp: 2 };
+  const committed = { ...base, messages: [...base.messages, sent, answer], entryIds: ["base", "sent", "answer"] };
   setSessionViewSnapshot({ sessionId: "warm", revision: "disk-a", diskRevision: "disk-a", leafId: "base", loadedEntryIds: ["base"], ...base });
   const liveRead = Promise.withResolvers();
   let promptCount = 0;
+  let returnOldHistory = false;
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input, "http://localhost");
     if (url.pathname === "/api/agent/warm" && init?.body && JSON.parse(init.body).type === "prompt") promptCount++;
     if (url.pathname === "/api/sessions/warm") {
       if (promptCount === 0) return new Response(null, { status: 204 });
+      if (returnOldHistory) return Response.json({ sessionId: "warm", leafId: "base", snapshotRevision: "before-delivery", treeFormat: "summary", context: base });
       // Applying the runtime read must work even after the state endpoint and
       // the SSE handshake both told the hook the session is busy.
       await liveRead.promise;
@@ -92,6 +95,8 @@ test("switching away after sending and reopening a warm session shows the prompt
   await hook.result.handleSend(sent.content);
   hook.flush();
   assert.ok(hook.result.messages.some((message) => message.content === sent.content));
+  // Receipt and the switch can be batched before React commits another render.
+  sources.get("/api/agent/warm/events").emit({ type: "message_end", message: answer });
   hook.unmount();
   hook = mount("other");
   await settle();
@@ -100,15 +105,28 @@ test("switching away after sending and reopening a warm session shows the prompt
   hook.unmount();
 
   hook = mount("warm");
+  assert.deepEqual(hook.result.messages.map((m) => m.content), ["Previous message", sent.content, answer.content], "first render keeps sent and received messages before any response");
+  assert.equal(hook.result.visibleAgentPhase?.kind, "waiting_model", "first render keeps the waiting indicator");
+  hook.unmount();
+  returnOldHistory = true;
+  hook = mount("warm");
+  await settle();
+  hook.flush();
+  assert.deepEqual(hook.result.messages.map((m) => m.content), ["Previous message", sent.content, answer.content], "a history read ending before the sent message cannot retract it");
+  hook.unmount();
+  returnOldHistory = false;
+  hook = mount("warm");
+  assert.deepEqual(hook.result.messages.map((m) => m.content), ["Previous message", sent.content, answer.content], "a second switch while reads are pending keeps both messages");
   sources.get("/api/agent/warm/events").emit({ type: "connected", isStreaming: true });
   await settle();
   hook.flush();
   assert.equal(hook.result.agentRunning, true);
+  assert.equal(hook.result.visibleAgentPhase?.kind, "waiting_model", "the history request does not hide the known wait");
   liveRead.resolve();
   await settle();
   hook.flush();
   assert.equal(promptCount, 1);
-  assert.deepEqual(hook.result.entryIds, ["base", "sent"], "the saved user message is visible without any reply or completion event");
+  assert.deepEqual(hook.result.entryIds, ["base", "sent", "answer"], "the server history replaces each displayed row once");
   assert.equal(hook.result.messages.filter((message) => message.content === sent.content).length, 1);
   assert.equal(hook.result.agentRunning, true);
 });

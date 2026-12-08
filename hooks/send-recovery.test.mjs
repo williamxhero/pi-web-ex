@@ -18,7 +18,7 @@ const shimPath = fileURLToPath(new URL("./__fixtures__/react-hook-shim.mjs", imp
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: shimPath } });
 const { renderHook } = await import(pathToFileURL(shimPath).href);
 const { useAgentSession } = await jiti.import("./useAgentSession.ts");
-const { clearDraft, getDraft, setDraft } = await jiti.import("@/lib/draft-store");
+const { clearDraft, getDraft, restoreDraftSubmission, setDraft } = await jiti.import("@/lib/draft-store");
 const { deleteSessionViewSnapshot, getSessionViewSnapshot } = await jiti.import("@/lib/session-view-cache");
 
 globalThis.document ??= Object.assign(new EventTarget(), { visibilityState: "visible" });
@@ -35,10 +35,11 @@ const outcomes = {
   proxy503: () => new Response("Service Unavailable", { status: 503 }),
   rejected: () => json({ error: "Rejected by the server", code: "prompt_rejected", accepted: false }, 500),
   accepted: () => json({ success: true, data: null }),
+  queued: () => json({ success: true, data: { queued: true } }),
 };
 
 // Notices show their translation keys.
-async function setup({ fresh = false, context } = {}) {
+async function setup({ fresh = false, context, connected = true } = {}) {
   const t = (key) => key;
   mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   const sid = fresh ? "s1" : "A";
@@ -103,12 +104,13 @@ async function setup({ fresh = false, context } = {}) {
     }
     return json({});
   };
-  const hook = renderHook(useAgentSession, fresh
+  const props = fresh
     ? { session: null, newSessionCwd: "/project", newSessionDraftKey: "new:draft", t }
     : {
         session: { id: "A", cwd: "/project", path: "/A.jsonl", name: "A" }, newSessionCwd: null, newSessionDraftKey: null, t,
         onBranchDataChange: (_tree, _leaf, change) => { server.leafChange = change; },
-      });
+      };
+  const hook = renderHook(useAgentSession, props);
   await settle();
   hook.flush();
   const connect = async () => {
@@ -116,7 +118,7 @@ async function setup({ fresh = false, context } = {}) {
     await settle();
     hook.flush();
   };
-  await connect();
+  if (connected) await connect();
   const tick = async (ms) => {
     for (let left = ms; left > 0; left -= 100) {
       mock.timers.tick(Math.min(100, left));
@@ -151,10 +153,10 @@ async function setup({ fresh = false, context } = {}) {
     // A cached view would open the next test's session on this one's messages.
     for (const key of ["A", "s1"]) deleteSessionViewSnapshot(key);
   };
-  return { hook, sid, server, prompts, connect, tick, emit, answer, notices, bubble, cachedBubble, unmount, teardown };
+  return { hook, props, sid, server, prompts, sources, connect, tick, emit, answer, notices, bubble, cachedBubble, unmount, teardown };
 }
 
-async function withSetup(options, body) {
+async function withSetup(options, body, expectedPosts = 1) {
   const originalError = console.error;
   console.error = () => {};
   const env = await setup(options);
@@ -162,7 +164,7 @@ async function withSetup(options, body) {
     setDraft("B", { value: "draft in B", images: [] });
     await body(env);
     assert.equal(getDraft("B").value, "draft in B", "another session's draft is left alone");
-    assert.equal(env.prompts.filter(({ message }) => message !== "previous").length, 1, "nothing is sent again");
+    assert.equal(env.prompts.filter(({ message }) => message !== "previous").length, expectedPosts, "prompt POST count");
   } finally {
     console.error = originalError;
     env.teardown();
@@ -532,6 +534,136 @@ test("normal send: switching away while the request is out gives the text back t
     assert.equal(getDraft("A").value, "first submission\n\nsecond draft");
     assert.deepEqual(getDraft("A").images, restoredImages);
     assert.ok(!env.cachedBubble(), "giving the text back takes the bubble out of the cached view");
+  });
+});
+
+test("switching away during the handshake sends the existing session its prompt and image once", async () => {
+  await withSetup({ connected: false }, async (env) => {
+    const sending = env.hook.result.handleSend("first submission", [image]);
+    await settle();
+    env.hook.flush();
+    assert.equal(env.prompts.length, 0);
+    env.unmount();
+    await env.answer("accepted");
+    await sending;
+    assert.deepEqual(env.prompts, [{ type: "prompt", message: "first submission", images: [{ type: "image", ...restoredImages[0] }] }]);
+    assert.equal(env.sources.length, 1, "the departed view did not reopen its stream");
+    assert.equal(getDraft("A"), null);
+  });
+});
+
+for (const reason of ["stop", "session_ended", "startup_error"]) {
+  test(`${reason} during the handshake still withdraws the prompt when the user switches`, async () => {
+    await withSetup({ connected: false }, async (env) => {
+      const sending = env.hook.result.handleSend("first submission", [image]);
+      env.hook.flush();
+      if (reason === "stop") await env.hook.result.handleAbort();
+      else env.sources[0].emit({ type: reason, sessionId: env.sid, error: "startup failed" });
+      env.unmount();
+      await env.answer("accepted");
+      await sending;
+      assert.deepEqual(getDraft("A"), { value: "first submission", images: restoredImages });
+      assert.ok(!env.cachedBubble());
+    }, 0);
+  });
+}
+
+for (const outcome of ["rejected", "queued", "network"]) {
+  test(`late ${outcome} updates the original session after it has reopened`, async () => {
+    const identical = { role: "user", content: [{ type: "text", text: "first submission" }, { type: "image", ...restoredImages[0] }], timestamp: 1 };
+    await withSetup({ context: { entryIds: ["e1"], messages: [identical] } }, async (env) => {
+      const { sending } = await sendNormal(env);
+      env.unmount();
+      const optimistic = getSessionViewSnapshot("A").messages.at(-1);
+      const hold = Promise.withResolvers();
+      env.server.holdNextRead = hold;
+      const restored = [];
+      const chatInputRef = { current: {
+        restoreSubmission(text, images, sid) {
+          restored.push(sid);
+          restoreDraftSubmission(sid, text, images);
+        },
+      } };
+      const reopened = renderHook(useAgentSession, { ...env.props, chatInputRef });
+      try {
+        const cached = getSessionViewSnapshot("A");
+        assert.equal(reopened.result.messages.at(-1), optimistic);
+        assert.equal(cached.liveTailPhase, "waiting_model");
+        assert.deepEqual(reopened.result.visibleAgentPhase, { kind: "waiting_model" });
+        setDraft("A", { value: "typed after returning", images: [] });
+        await env.answer(outcome);
+        await sending;
+        reopened.flush();
+        assert.deepEqual(reopened.result.messages, [identical]);
+        assert.deepEqual(reopened.result.entryIds, ["e1"]);
+        assert.equal(reopened.result.visibleAgentPhase, null);
+        assert.deepEqual(getSessionViewSnapshot("A").messages, [identical]);
+        assert.equal(getSessionViewSnapshot("A").liveTailPhase, undefined);
+        assert.deepEqual(restored, outcome === "queued" ? [] : ["A"]);
+        assert.deepEqual(getDraft("A"), outcome === "queued" ? { value: "typed after returning", images: [] }
+          : { value: "first submission\n\ntyped after returning", images: restoredImages });
+      } finally {
+        hold.resolve();
+        await settle();
+        reopened.flush();
+        reopened.unmount();
+      }
+      assert.ok(!getSessionViewSnapshot("A").messages.includes(optimistic), "the second unmount did not save the removed bubble again");
+    });
+  });
+}
+
+test("a late refusal after returning and selecting a branch preserves that branch and its cursor", async () => {
+  await withSetup({}, async (env) => {
+    const { sending } = await sendNormal(env);
+    env.unmount();
+    const reopened = renderHook(useAgentSession, env.props);
+    try {
+      await settle();
+      reopened.flush();
+      env.server.branchContext = { entryIds: ["other"], messages: [reply("another branch")] };
+      await env.server.leafChange("other");
+      await settle();
+      reopened.flush();
+      const { messages, entryIds, historyCursor, activeLeafId } = reopened.result;
+      assert.equal(activeLeafId, "other");
+      const snapshot = getSessionViewSnapshot("A");
+      await env.answer("rejected");
+      await sending;
+      reopened.flush();
+      assert.equal(reopened.result.messages, messages);
+      assert.equal(reopened.result.entryIds, entryIds);
+      assert.equal(reopened.result.historyCursor, historyCursor);
+      assert.equal(reopened.result.activeLeafId, activeLeafId);
+      assert.equal(getSessionViewSnapshot("A"), snapshot);
+      assert.equal(getDraft("A").value, "first submission\n\nsecond draft");
+    } finally {
+      reopened.unmount();
+    }
+  });
+});
+
+test("a queued acknowledgement after SSE delivery keeps the delivered message across a switch", async () => {
+  await withSetup({}, async (env) => {
+    const { sending } = await sendNormal(env);
+    const delivered = { role: "user", content: [{ type: "text", text: "first submission" }, { type: "image", ...restoredImages[0] }], timestamp: 3 };
+    await env.emit({ type: "message_end", message: delivered });
+    await env.emit({ type: "user_message_entry", entryId: "delivered", timestamp: 3 });
+    env.unmount();
+    await env.answer("queued");
+    await sending;
+    assert.ok(env.cachedBubble());
+    assert.equal(getDraft("A").value, "second draft");
+  });
+});
+
+test("fresh composer: leaving before the server refuses the first prompt parks its text and image", async () => {
+  await withSetup({ fresh: true }, async (env) => {
+    const { sending } = await sendNormal(env);
+    env.unmount();
+    await env.answer("rejected");
+    await sending;
+    assert.deepEqual(getDraft("parked-new:/project"), { value: "first submission", images: restoredImages });
   });
 });
 

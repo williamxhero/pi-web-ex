@@ -2015,8 +2015,8 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
 
 function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void }) {
   const { t } = useI18n();
-  // Expanded by default: pi's TUI always draws a displayed custom message in full.
-  const [contentExpanded, setContentExpanded] = useState(true);
+  // Match pi's TUI default for extension messages, with a collapsed preview for Pi Web completions.
+  const [contentExpanded, setContentExpanded] = useState(message.customType !== "pi-web:subagent-notification");
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const text = getMessageText(message.content);
