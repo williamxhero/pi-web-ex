@@ -422,6 +422,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [autoCompactionEnabled, setAutoCompactionEnabled] = useState(true);
   const [compactError, setCompactError] = useState<string | null>(null);
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
+  const [compactCancelled, setCompactCancelled] = useState(false);
+  const compactionEventVersion = useRef(0);
+  const pendingManualCompaction = useRef<{ sid: string; eventVersion: number } | null>(null);
   const [agentPhase, setAgentPhase, agentPhaseRef] = useTranscriptState<AgentPhase>(null);
   // Display the last observed wait on this view while the new subscription starts.
   // Only the server determines whether a run actually owns the composer.
@@ -441,6 +444,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [tasksWidget, setTasksWidget] = useState<ExtensionWidgetItem>();
   const projectTasks = opts.projectTasks === true;
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
+  const queueEventVersion = useRef(0);
 
   const isCompactingRef = useRef(false);
   const extensionUiCountRef = useRef(0);
@@ -2196,6 +2200,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "queue_update":
+        queueEventVersion.current++;
         markPromptLanded();
         setQueuedMessages({
           steering: [...event.steering],
@@ -2219,12 +2224,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setRetryInfo(null);
         break;
       case "compaction_start":
+        compactionEventVersion.current++;
+        if (event.reason === "manual" && pendingManualCompaction.current?.sid === sessionIdRef.current) {
+          pendingManualCompaction.current.eventVersion = compactionEventVersion.current;
+        }
+        isCompactingRef.current = true;
         setIsCompacting(true);
+        setCompactCancelled(false);
         setCompactError(null);
         setCompactResult(null);
         break;
       case "compaction_end":
+        compactionEventVersion.current++;
+        isCompactingRef.current = false;
         setIsCompacting(false);
+        setCompactCancelled(Boolean(event.aborted && !event.errorMessage));
         // pi sends summarization_retry_finished first; a stream down for that
         // retry missed it, and its banner would stay above an idle composer.
         setRetryInfo(null);
@@ -2643,28 +2657,42 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   /** Resolves false when the compaction failed. */
   const handleCompact = useCallback(async (customInstructions?: string): Promise<boolean> => {
     const sid = sessionIdRef.current;
-    if (!sid || isCompacting) return true;
-    setIsCompacting(true);
-    setCompactError(null);
-    setCompactResult(null);
+    if (!sid || isCompactingRef.current || pendingManualCompaction.current?.sid === sid) return true;
+    const pending = { sid, eventVersion: compactionEventVersion.current };
+    pendingManualCompaction.current = pending;
+    const settleFromReply = () => {
+      if (sessionIdRef.current !== sid || compactionEventVersion.current !== pending.eventVersion) return false;
+      isCompactingRef.current = false;
+      setIsCompacting(false);
+      setRetryInfo(null);
+      setCompactCancelled(false);
+      return true;
+    };
     try {
+      await ensureEventsConnected(sid).catch(() => {});
       const result = await sendAgentCommand<CompactCommandResult>(sid, {
         type: "compact",
         ...(customInstructions ? { customInstructions } : {}),
       });
-      setCompactResult(readCompactResult(result, "manual"));
-      // Keep the composer mounted: a loading screen would discard its focus
-      // and selection while the user is writing the next prompt.
-      if ((await loadSession(sid)).status === "loaded") promoteNewSession();
+      // Normally the SDK events settle this. The command reply covers a missed
+      // stream without changing the feedback from a more recent compaction.
+      if (settleFromReply()) {
+        setCompactError(null);
+        setCompactResult(readCompactResult(result, "manual"));
+      }
+      // Keep the composer mounted while refreshing the saved summary.
+      if (sessionIdRef.current === sid && (await loadSession(sid)).status === "loaded") promoteNewSession();
       return true;
     } catch (e) {
-      setCompactError(e instanceof Error ? e.message : String(e));
-      setCompactResult(null);
+      if (settleFromReply()) {
+        setCompactError(e instanceof Error ? e.message : String(e));
+        setCompactResult(null);
+      }
       return false;
     } finally {
-      setIsCompacting(false);
+      if (pendingManualCompaction.current === pending) pendingManualCompaction.current = null;
     }
-  }, [isCompacting, loadSession, promoteNewSession]);
+  }, [ensureEventsConnected, loadSession, promoteNewSession]);
 
   // The banner otherwise stays until the next compaction, e.g. "Nothing to compact".
   const dismissCompactError = useCallback(() => setCompactError(null), []);
@@ -2929,11 +2957,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handleRecallQueue = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid) return;
+    const eventVersion = queueEventVersion.current;
     try {
       const result = await sendAgentCommand<RecalledPrompts>(sid, { type: "clear_queue" });
-      // clearQueue also emits an empty queue_update, but that only reaches us
-      // while SSE is connected — clear locally so idle recalls update the UI.
-      setQueuedMessages({ steering: [], followUp: [] });
+      if (sessionIdRef.current !== sid) return;
+      // The stream can already show a prompt queued after this clear.
+      if (queueEventVersion.current === eventVersion) setQueuedMessages({ steering: [], followUp: [] });
       restoreRecalledPrompts(result);
     } catch (e) {
       console.error("Failed to recall queued messages:", e);
@@ -3240,10 +3269,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [data?.tree, data?.hasBranches, activeLeafId, handleLeafChange, branchSwitchLocked, onBranchDataChange]);
 
   useEffect(() => {
-    if (!compactResult) return;
-    const t = setTimeout(() => setCompactResult(null), 6000);
+    if (!compactResult && !compactCancelled) return;
+    const t = setTimeout(() => {
+      setCompactResult(null);
+      setCompactCancelled(false);
+    }, 6000);
     return () => clearTimeout(t);
-  }, [compactResult]);
+  }, [compactResult, compactCancelled]);
 
   useEffect(() => {
     setSessionStatsOverride(null);
@@ -3267,7 +3299,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     data, loading, error, hasConversation, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
-    isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
+    isCompacting, compactError, compactResult, compactCancelled, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,

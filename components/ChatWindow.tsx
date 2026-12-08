@@ -56,6 +56,7 @@ import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } 
 import { CustomUiKeyInput } from "./CustomUiKeyInput";
 import { createLongLivedUiFeed, type LongLivedUiFeed } from "@/lib/long-lived-ui-feed";
 import { createChatToolbarFeed, type ChatToolbarFeed } from "@/lib/chat-toolbar-feed";
+import { PluginToolCard } from "./PluginToolCard";
 import { PluginUiCard, showsPluginUiCard } from "./PluginUiCard";
 import { useI18n } from "@/hooks/useI18n";
 import { phaseLabel } from "@/lib/chat-phase-label";
@@ -356,7 +357,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     data, loading, error, hasConversation, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, streamingStore,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
-    isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
+    isCompacting, compactError, compactResult, compactCancelled, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused, addNotice,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
@@ -446,7 +447,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onLongLivedUiFeed(longLivedUiFeed);
     return () => onLongLivedUiFeed(null);
   }, [panel, longLivedUiFeed, onLongLivedUiFeed]);
-  const extensionUiWaiting = Boolean(extensionDialog || extensionCustomUi || webCardWaits.size > 0);
+  const extensionUiWaiting = Boolean(extensionDialog || waitingCustomUis.length > 0 || webCardWaits.size > 0);
   // The new session starts with the forked message in its composer, ready to send again or change.
   const forkFromMessage = useCallback((entryId: string, message: UserMessage) => {
     void handleFork(entryId, { value: getUserMessageText(message), images: getUserMessageDraftImages(message) });
@@ -844,10 +845,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const isEmptyNew = isNew && messages.length === 0 && !isStreaming && !sessionBusy;
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
-  const webCardSessionId = session?.id;
+  const webCardSessionId = commandSessionId ?? undefined;
   const webCards = useWebCards(webCardSessionId, messageCwd, webCardsRevision);
   const webCardContext = useMemo<WebCardContextValue | null>(() => (
-    webCardSessionId && messageCwd && webCards.size > 0
+    webCardSessionId && messageCwd && (webCards.size > 0 || webCardWaits.size > 0)
       ? { sessionId: webCardSessionId, cwd: messageCwd, cards: webCards, waits: webCardWaits, answer: answerWebCard, fallBack: fallBackWebCard }
       : null
   ), [answerWebCard, fallBackWebCard, messageCwd, webCardSessionId, webCardWaits, webCards]);
@@ -991,6 +992,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       compactError={compactError}
       onDismissCompactError={dismissCompactError}
       compactResult={compactResult}
+      compactCancelled={compactCancelled}
       toolPreset={toolPreset}
       onToolPresetChange={(session && !isHiddenRelation(session.relation)) || isNew ? handleToolPresetChange : undefined}
       thinkingLevel={thinkingLevel}
@@ -1112,6 +1114,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               ? { sessionId: commandSessionId, onAnswer: answerWebCard, onMessage: messageWebCard, onFallBack: fallBackWebCard }
               : null}
           />
+        )}
+        {webCardContext && webCardWaits.size > 0 && (
+          <WaitingToolCards context={webCardContext} messages={messages} store={streamingStore} />
         )}
         {!isEmptyNew && <>
         {/* Keep the disclosure above the transcript, out of the horizontal minimap layout. */}
@@ -1585,6 +1590,37 @@ const StreamingReply = memo(function StreamingReply({ store, part, onCommit, too
     hideAssistantHeader={inProcess} streamContent={inProcess ? undefined : message.content}
     modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
 });
+
+// A claimed request stays available while its calling step is folded or offscreen.
+function WaitingToolCards({ context, messages, store }: { context: WebCardContextValue; messages: AgentMessage[]; store: StreamingStore }) {
+  const streaming = useStreamingSelector(store, selectStreamingMessage);
+  const calls = new Map<string, Extract<AssistantContentBlock, { type: "toolCall" }>>();
+  const collect = (message: AssistantMessage) => {
+    for (const block of message.content) {
+      if (block.type === "toolCall" && block.rawInput === undefined && context.waits.has(block.toolCallId)) {
+        calls.set(block.toolCallId, block);
+      }
+    }
+  };
+  if (streaming) collect(streaming);
+  for (let i = messages.length - 1; i >= 0 && calls.size < context.waits.size; i--) {
+    const message = messages[i];
+    if (message.role === "assistant") collect(message as AssistantMessage);
+  }
+  const onFailed = useCallback(() => {}, []);
+  if (calls.size === 0) return null;
+  return (
+    <div className="min-h-0 shrink-0 overflow-auto px-4 pb-2 max-h-[45%]">
+      {Array.from(context.waits, ([callId, requestId]) => {
+        const call = calls.get(callId);
+        if (!call) return null;
+        return <PluginToolCard key={requestId} sessionId={context.sessionId} cwd={context.cwd}
+          tool={{ toolCallId: callId, name: call.toolName, args: call.input, status: "running" }}
+          requestId={requestId} onAnswer={context.answer} onFallBack={context.fallBack} onFailed={onFailed} />;
+      })}
+    </div>
+  );
+}
 
 // A one-line notice is exactly as tall as its entrance animation pins it, and
 // its line sits dead centre: the two 1px borders, a 21px line box (14px at

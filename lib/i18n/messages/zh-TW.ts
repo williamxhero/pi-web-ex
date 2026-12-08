@@ -1008,6 +1008,7 @@ export const zhTWLocale: LocalePlugin = {
     "chat.currentReasoning": "本輪使用的推理層級：{level}",
     "chat.changeToolPreset": "更改工具預設",
     "chat.stopCompaction": "停止壓縮",
+    "chat.compactionCancelled": "已取消壓縮",
     "chat.compactContext": "壓縮上下文",
     "chat.compacting": "正在壓縮…",
     "chat.compactingQueued": "正在壓縮… · {count} 則排隊中",
