@@ -33,6 +33,7 @@ import {
   findFinalAssistantIndex,
   liveOutputPreview,
   LIVE_OUTPUT_PREVIEW_LINES,
+  splitFinalAssistantBlocks,
   sumCost,
 } from "@/lib/message-display";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
