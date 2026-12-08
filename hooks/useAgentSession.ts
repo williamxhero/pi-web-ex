@@ -425,7 +425,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const [compactCancelled, setCompactCancelled] = useState(false);
   const compactionEventVersion = useRef(0);
-  const pendingManualCompaction = useRef<{ sid: string; eventVersion: number } | null>(null);
+  const pendingManualCompaction = useRef<{ sid: string; eventVersion: number; historyRead?: Promise<SessionLoad> } | null>(null);
   const [agentPhase, setAgentPhase, agentPhaseRef] = useTranscriptState<AgentPhase>(null);
   // Display the last observed wait on this view while the new subscription starts.
   // Only the server determines whether a run actually owns the composer.
@@ -1135,6 +1135,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return flight;
   }, [applySessionRead, applyToolPolicy, cancelLiveHistorySync, closeEvents, entryIdsRef, invalidateRemoteToolReads, loadSelectedState, maintainEventsConnected, messagesRef, persistToolPolicy, setEntryIds, setMessages, updateLiveBranchMismatch]);
   loadSessionRef.current = loadSession;
+
+  const loadCompactedHistory = useCallback((sid: string) => {
+    // The SDK has saved the summary. Any GET started before completion may
+    // still carry the pre-compaction history, even if it finishes later.
+    liveTranscriptVersionRef.current++;
+    return loadSession(sid);
+  }, [loadSession]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     const cacheEpoch = sessionViewCacheEpoch();
@@ -2229,7 +2236,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       case "compaction_start":
         compactionEventVersion.current++;
-        if (event.reason === "manual" && pendingManualCompaction.current?.sid === sessionIdRef.current) {
+        if (event.reason === "manual" && pendingManualCompaction.current?.sid === sessionIdRef.current
+          && !pendingManualCompaction.current.historyRead) {
           pendingManualCompaction.current.eventVersion = compactionEventVersion.current;
         }
         isCompactingRef.current = true;
@@ -2238,7 +2246,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setCompactError(null);
         setCompactResult(null);
         break;
-      case "compaction_end":
+      case "compaction_end": {
+        const sid = sessionIdRef.current;
+        const pending = pendingManualCompaction.current;
+        const localManual = event.reason === "manual" && pending?.sid === sid
+          && pending.eventVersion === compactionEventVersion.current;
         compactionEventVersion.current++;
         isCompactingRef.current = false;
         setIsCompacting(false);
@@ -2251,9 +2263,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setCompactResult(null);
         } else if (!event.aborted) {
           setCompactResult(readCompactResult(event.result, event.reason ?? "auto"));
-          if (sessionIdRef.current) loadSession(sessionIdRef.current);
+          if (sid) {
+            if (localManual) pending.historyRead ??= loadCompactedHistory(sid);
+            else void loadCompactedHistory(sid);
+          }
         }
         break;
+      }
       case "bash_output": {
         // The wrapper's snapshot of a running `!` command's output tail.
         const output = event.output;
@@ -2274,7 +2290,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         removeExtensionDialog(event.id);
         break;
     }
-  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, onToolEnd]);
+  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, onToolEnd, loadCompactedHistory]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -2662,7 +2678,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handleCompact = useCallback(async (customInstructions?: string): Promise<boolean> => {
     const sid = sessionIdRef.current;
     if (!sid || isCompactingRef.current || pendingManualCompaction.current?.sid === sid) return true;
-    const pending = { sid, eventVersion: compactionEventVersion.current };
+    const pending: NonNullable<typeof pendingManualCompaction.current> = { sid, eventVersion: compactionEventVersion.current };
     pendingManualCompaction.current = pending;
     const settleFromReply = () => {
       if (sessionIdRef.current !== sid || compactionEventVersion.current !== pending.eventVersion) return false;
@@ -2684,8 +2700,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setCompactError(null);
         setCompactResult(readCompactResult(result, "manual"));
       }
-      // Keep the composer mounted while refreshing the saved summary.
-      if (sessionIdRef.current === sid && (await loadSession(sid)).status === "loaded") promoteNewSession();
+      if (sessionIdRef.current === sid) {
+        // Share the post-save read with SSE. A successful POST also covers a
+        // missed terminal event, without putting the composer in loading state.
+        const history = await (pending.historyRead ??= loadCompactedHistory(sid));
+        if (sessionIdRef.current === sid && history.status === "loaded") promoteNewSession();
+      }
       return true;
     } catch (e) {
       if (settleFromReply()) {
@@ -2696,7 +2716,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (pendingManualCompaction.current === pending) pendingManualCompaction.current = null;
     }
-  }, [ensureEventsConnected, loadSession, promoteNewSession]);
+  }, [ensureEventsConnected, loadCompactedHistory, promoteNewSession]);
 
   // The banner otherwise stays until the next compaction, e.g. "Nothing to compact".
   const dismissCompactError = useCallback(() => setCompactError(null), []);
