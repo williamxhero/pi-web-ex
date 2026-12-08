@@ -64,6 +64,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { phaseLabel } from "@/lib/chat-phase-label";
 import { useAgentSession, type AgentEndInfo, type AgentPhase, type NewSessionChoices } from "@/hooks/useAgentSession";
 import { useTranscriptScroll, type TranscriptScroll } from "@/hooks/useTranscriptScroll";
+import { useProcessDisclosure } from "@/hooks/useProcessDisclosure";
 import type { NoticeItem } from "@/lib/notice-queue";
 import { selectHasStreamingContent, selectIsStreaming, selectStreamingMessage, useStreamingSelector } from "@/hooks/useStreamingSelector";
 import type { StreamingStore } from "@/lib/streaming-message";
@@ -239,21 +240,18 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-function ProcessDetailsGroup({ activity, liveMetrics, messageCount = 0, toolCallCount = 0, durationMs, cost, cacheMisses, defaultExpanded = false, reveal = false, children, t }: { activity?: ReactNode; liveMetrics?: ReactNode; messageCount?: number; toolCallCount?: number; durationMs?: number; cost?: number; cacheMisses?: CacheMissSummary; defaultExpanded?: boolean; reveal?: boolean; children?: ReactNode; t: Translate }) {
-  // The live group keeps the same button while the action and its body change.
-  // Only a new completion default or an explicit search reveal overrides a toggle.
-  const [fold, setFold] = useState({ defaultExpanded, expanded: defaultExpanded });
-  if (fold.defaultExpanded !== defaultExpanded) setFold({ defaultExpanded, expanded: defaultExpanded });
-  const expanded = reveal || fold.expanded;
-  useLayoutEffect(() => {
-    if (reveal) setFold((previous) => ({ ...previous, expanded: true }));
-  }, [reveal]);
+function ProcessDetailsGroup({ activity, liveMetrics, messageCount = 0, toolCallCount = 0, durationMs, cost, cacheMisses, sessionId, turnEntryId, turnKey, running, defaultExpanded = false, reveal = false, children, t }: { activity?: ReactNode; liveMetrics?: ReactNode; messageCount?: number; toolCallCount?: number; durationMs?: number; cost?: number; cacheMisses?: CacheMissSummary; sessionId?: string; turnEntryId?: string; turnKey?: string; running?: boolean; defaultExpanded?: boolean; reveal?: boolean; children?: ReactNode; t: Translate }) {
+  // A completed answer gets its own disclosure choice after the live turn ends.
+  const [expanded, setExpanded] = useProcessDisclosure({
+    sessionId, entryId: turnEntryId, pendingId: turnKey,
+    part: running ? "live-process" : "process", defaultExpanded, reveal,
+  });
   return (
     <div className={processMetricsStyles.header} style={{ marginBottom: 14 }}>
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setFold({ defaultExpanded, expanded: !expanded })}
+        onClick={() => setExpanded(!expanded)}
         style={{
           display: "flex",
           alignItems: "center",
@@ -288,7 +286,7 @@ function ProcessDetailsGroup({ activity, liveMetrics, messageCount = 0, toolCall
           />
         )}
       </button>
-      {(expanded || reveal) && (
+      {expanded && (
         <div style={{ marginTop: 8 }}>
           {children}
         </div>
@@ -521,7 +519,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // The transcript's rows, each a direct child: the scroll position is kept by
   // one of them, and rows far off screen skip layout (useSkipOffscreenRows).
   const transcriptRowsRef = useRef<HTMLElement | null>(null);
-  const attachTranscriptRows = useSkipOffscreenRows(transcriptRowsRef);
+  const revealOffscreenRow = useRef<((row: HTMLElement) => void) | null>(null);
+  const attachTranscriptRows = useSkipOffscreenRows(transcriptRowsRef, revealOffscreenRow);
   const prevScrollDistanceRef = useRef<number | null>(null);
   const loadingOlderRef = useRef(false);
   const restoreStartedRef = useRef(false);
@@ -534,8 +533,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       ? searchMessage.content.find((block) => block.type === "text")
       : searchMessage.content[pendingSearchScroll.blockIndex])
     : undefined;
-  const searchHistoryRef = useRef({ entryIds, historyCursor, hasEarlierMessages });
-  searchHistoryRef.current = { entryIds, historyCursor, hasEarlierMessages };
+  const earlierPromptId = data?.context.earlierPrompt?.entryId;
+  const searchHistoryRef = useRef({ entryIds, historyCursor, hasEarlierMessages, earlierPromptId });
+  searchHistoryRef.current = { entryIds, historyCursor, hasEarlierMessages, earlierPromptId };
   // The cursor of the older page asked for last, kept until the next cursor
   // renders (loadOlderHistoryPage() in lib/chat-lazy-load.ts).
   const requestedCursorRef = useRef<string | null>(null);
@@ -551,7 +551,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     const container = scrollContainerRef.current;
     const rows = transcriptRowsRef.current;
     if (!sessionId || !onScrollPositionChange || !container || !rows) return;
-    return () => {
+    const savePosition = () => {
       if (pendingScrollRestoreRef.current) return;
       if (isScrollAtTail(container.scrollTop, container.clientHeight, container.scrollHeight)) {
         onScrollPositionChange(sessionId, { atBottom: true });
@@ -559,9 +559,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       }
       const viewportTop = container.getBoundingClientRect().top;
       const candidates = Array.from(rows.children).flatMap((element) => {
-        if (!(element instanceof HTMLElement) || !element.dataset.entryId) return [];
+        if (!(element instanceof HTMLElement)) return [];
+        const processEntryId = element.dataset.processEntryId;
+        const entryId = processEntryId ?? element.dataset.entryId;
+        if (!entryId) return [];
         const rect = element.getBoundingClientRect();
-        return [{ entryId: element.dataset.entryId, top: rect.top, bottom: rect.bottom }];
+        return [{ entryId, top: rect.top, bottom: rect.bottom, inProcess: processEntryId ? true as const : undefined }];
       });
       const anchor = findChatScrollAnchor(candidates, viewportTop);
       if (!anchor) return;
@@ -570,6 +573,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         ...anchor,
         oldestEntryId: searchHistoryRef.current.historyCursor,
       });
+    };
+    window.addEventListener("pagehide", savePosition);
+    return () => {
+      window.removeEventListener("pagehide", savePosition);
+      savePosition();
     };
   }, [loading, onScrollPositionChange, scrollContainerRef, session?.id]);
 
@@ -586,7 +594,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
     const locate = async () => {
       const initialHistory = searchHistoryRef.current;
-      if (initialHistory.entryIds.includes(position.anchorEntryId)) {
+      if (initialHistory.entryIds.includes(position.anchorEntryId) || initialHistory.earlierPromptId === position.anchorEntryId) {
         setVisibleCount((current) => Math.max(current, initialHistory.entryIds.length * 2));
         setRestoreAnchorReady(true);
         return;
@@ -605,7 +613,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             return;
           }
           setVisibleCount((current) => current + Math.max(VISIBLE_PAGE_SIZE, context.messages.length * 2));
-          if (context.entryIds.includes(position.anchorEntryId)) {
+          if (context.entryIds.includes(position.anchorEntryId) || context.earlierPrompt?.entryId === position.anchorEntryId) {
             setRestoreAnchorReady(true);
             return;
           }
@@ -635,7 +643,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     const rows = transcriptRowsRef.current;
     if (!position || !rows || searchTarget) return;
     const element = Array.from(rows.children).find((candidate) => (
-      candidate instanceof HTMLElement && candidate.dataset.entryId === position.anchorEntryId
+      candidate instanceof HTMLElement && (position.anchorInProcess ? candidate.dataset.processEntryId : candidate.dataset.entryId) === position.anchorEntryId
     ));
     if (element instanceof HTMLElement) {
       scrollToMessage(element, position.anchorOffset);
@@ -648,22 +656,30 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     }
   }, [entryIds, pendingScrollRestore, restoreAnchorReady, scrollToBottom, scrollToMessage, searchTarget, visibleCount]);
 
+  // A warm selection can resolve its leaf during the same search. Use the
+  // current loader when the request starts without restarting it on that read.
+  const searchPageLoaderRef = useRef(loadOlderPage);
+  searchPageLoaderRef.current = loadOlderPage;
+  const loadedSearchSessionId = data?.sessionId;
   useEffect(() => {
-    if (!searchTarget || loading) return;
+    if (!searchTarget || loading || loadedSearchSessionId !== searchTarget.sessionId) return;
     const controller = new AbortController();
+    let ownsOlderLoad = false;
     const locate = async () => {
       const history = searchHistoryRef.current;
       let found = history.entryIds.includes(searchTarget.entryId);
       if (!found && !sessionBusy && history.hasEarlierMessages && history.historyCursor && !loadingOlderRef.current) {
+        ownsOlderLoad = true;
         loadingOlderRef.current = true;
         const container = scrollContainerRef.current;
         if (container) prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
-        // ponytail: one extra page of 200 entries; deeper or other-branch hits just open the session.
-        const context = await loadOlderPage(searchTarget.sessionId, history.historyCursor, { tail: 200, signal: controller.signal });
+        // One extra page of 200 entries. Deeper or other-branch hits just open the session.
+        const context = await searchPageLoaderRef.current(searchTarget.sessionId, history.historyCursor, { tail: 200, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        ownsOlderLoad = false;
         loadingOlderRef.current = false;
         found = Boolean(context?.entryIds.includes(searchTarget.entryId));
       }
-      if (controller.signal.aborted) return;
       if (found) {
         prevScrollDistanceRef.current = null;
         setVisibleCount((current) => Math.max(current, (searchHistoryRef.current.entryIds.length + 200) * 2));
@@ -672,15 +688,30 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         onSearchTargetHandled?.(searchTarget);
       }
     };
-    void locate();
-    return () => controller.abort();
-  }, [searchTarget, loading, sessionBusy, loadOlderPage, onSearchTargetHandled, scrollContainerRef]);
+    // Wait for the selected transcript and its warm history to commit before
+    // reserving the older-page slot.
+    const frame = requestAnimationFrame(() => { void locate(); });
+    return () => {
+      cancelAnimationFrame(frame);
+      controller.abort();
+      if (ownsOlderLoad) {
+        loadingOlderRef.current = false;
+        prevScrollDistanceRef.current = null;
+      }
+    };
+  }, [searchTarget, loading, loadedSearchSessionId, sessionBusy, onSearchTargetHandled, scrollContainerRef]);
 
   useLayoutEffect(() => {
     if (!pendingSearchScroll || pendingSearchScroll !== searchTarget) return;
     const selector = `[data-entry-id="${CSS.escape(pendingSearchScroll.entryId)}"]`;
-    const element = scrollContainerRef.current?.querySelector<HTMLElement>(searchMessage?.role === "user" ? selector : `${selector} [data-search-target]`);
+    const rows = transcriptRowsRef.current;
+    if (!rows || !searchMessage) return;
+    const element = rows.querySelector<HTMLElement>(searchMessage.role === "user" ? selector : `${selector} [data-search-target]`);
     if (element) {
+      // The revealed block may be inside an offscreen row still using its old folded height.
+      let row = element;
+      while (row.parentElement && row.parentElement !== rows) row = row.parentElement;
+      revealOffscreenRow.current?.(row);
       scrollToMessage(element);
       element.animate([
         { backgroundColor: "var(--bg-selected)" },
@@ -689,13 +720,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     }
     setPendingSearchScroll(null);
     onSearchTargetHandled?.(pendingSearchScroll);
-  }, [pendingSearchScroll, searchTarget, searchMessage, scrollContainerRef, scrollToMessage, onSearchTargetHandled]);
+  }, [pendingSearchScroll, searchTarget, searchMessage, scrollToMessage, onSearchTargetHandled]);
 
   // IntersectionObserver on the sentinel div at the top of the message list.
   // When it becomes visible, load the next page of older messages.
   useEffect(() => {
     const container = scrollContainerRef.current;
-    if (!sentinel || !container) return;
+    if (!sentinel || !container || searchTarget || pendingScrollRestore) return;
     const observer = new IntersectionObserver(
       (entries) => onHistorySentinel(entries, {
         container,
@@ -712,7 +743,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [sentinel, visibleCount, historyCursor, hasEarlierMessages, session, loadOlderPage, sessionIdRef, scrollContainerRef]);
+  }, [sentinel, visibleCount, historyCursor, hasEarlierMessages, session, loadOlderPage, sessionIdRef, scrollContainerRef, searchTarget, pendingScrollRestore]);
 
   // Keep the rendered window at least as large as what's loaded, so prepended
   // (older) pages stay visible instead of being sliced off the top.
@@ -1200,6 +1231,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     toolResults={toolResultsMap}
                     toolClocks={toolClocks}
                     inProcess={options.inProcess}
+                    processMessageKey={options.inProcess ? messageKey : undefined}
                     modelNames={modelNames}
                     cwd={messageCwd}
                     onOpenFile={onOpenFile}
@@ -1323,11 +1355,15 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 if (!isLiveTail && processMessageCount === 0) rendered.push(...processViews);
                 else {
                   const answered = !isLiveTail && collapsesProcessDetails(finalAnswerMessage);
+                  const turnEntryId = hasAnchor
+                    ? entryIds[groupStartIdx] ?? liveUserEntryIds.get(messages[groupStartIdx])
+                    : earlierPromptId ?? entryIds[groupStartIdx];
                   // The steps inside the fold: the final message's own notices and usage go under its answer.
                   const foldedMessages = messages.slice(userIdx + 1, finalAnswerMessage ? finalAssistantIdx : finalAssistantIdx + 1);
                   rendered.push(
                     <div
                       key={`process-group-${messageKeys[groupStartIdx]}`}
+                      data-process-entry-id={turnEntryId}
                       ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
                     >
                       <ProcessDetailsGroup
@@ -1338,6 +1374,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                         durationMs={turnDurationMs}
                         cost={!isLiveTail ? sumCost(foldedMessages) : undefined}
                         cacheMisses={!isLiveTail ? summarizeCacheMisses(foldedMessages) : undefined}
+                        sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+                        turnEntryId={turnEntryId}
+                        turnKey={messageKeys[groupStartIdx]}
+                        running={agentRunning && endIdx === messages.length && userIdx === lastAnchorIdx}
                         defaultExpanded={!answered}
                         reveal={revealProcess}
                         t={t}

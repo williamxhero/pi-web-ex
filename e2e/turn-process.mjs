@@ -137,6 +137,17 @@ await withAcceptanceCleanup(async () => {
       { model: 'final', content: [text('Metrics answer')], usage: usage(17, 29, 530, 97, 0.0123), durationMs: 7000 },
     ]],
     ['plain', 'Plain question', [{ content: [text('Plain answer')] }]],
+    ['reading', 'Reading position fixture', [
+      { content: [text('Before the indexed block.'), tool, text('Unique nested search phrase.')], stopReason: 'toolUse' },
+      { content: [text('First reading answer')] },
+      { role: 'user', content: 'Second reading question' },
+      { content: [text('Second process paragraph'), tool], stopReason: 'toolUse' },
+      { content: [text('Second reading answer')] },
+      { role: 'user', content: 'Long reading question' },
+      { content: [text(Array.from({ length: 45 }, (_, index) => `Reading paragraph ${index + 1}`).join('\n\n'))] },
+      { role: 'user', content: 'Last reading question' },
+      { content: [text('Last reading answer')] },
+    ]],
     ['steps', 'Step history question', [
       { content: [
         { type: 'thinking', thinking: 'Long reasoning ' + 'reason '.repeat(50) },
@@ -158,6 +169,14 @@ await withAcceptanceCleanup(async () => {
     ]],
     ['image', 'Picture question', [{ content: [thinking, image] }]],
     ['tool', 'Tool question', [{ content: [tool], stopReason: 'toolUse' }]],
+    ['paged-search', 'Paged search fixture', [
+      { content: [tool, text('Unique older process search phrase.')], stopReason: 'toolUse' },
+      { content: [text('Older process answer')] },
+      ...Array.from({ length: 30 }, (_, index) => [
+        { role: 'user', content: `Filler question ${index + 1}` },
+        { content: [text(`Filler answer ${index + 1}`)] },
+      ]).flat(),
+    ]],
     ['attachment', [image], []],
     ['partial-length', 'Partially answered question', [{ content: [text('A partial answer at the output limit.')], stopReason: 'length' }]],
     ['hidden', 'Hidden reasoning question', [{ content: [{ type: 'thinking', thinking: '' }, text('Answer without visible process')] }]],
@@ -502,6 +521,8 @@ await withAcceptanceCleanup(async () => {
   await expect(liveCount).toHaveText('8');
   await expect(liveRate).toHaveCount(0);
   await expect(liveRate).toBeVisible();
+  await liveRow.click();
+  await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
   let allowReconnect;
   const reconnectGate = new Promise((resolve) => { allowReconnect = resolve; });
   await page.route(/\/api\/agent\/[^/]+\/events\?/, async (route) => {
@@ -512,12 +533,14 @@ await withAcceptanceCleanup(async () => {
     await page.evaluate(() => window.latestAgentEventSource.dispatchEvent(new Event('error')));
     await expect(liveRate).toHaveCount(0);
     await expect(liveCount).toBeVisible();
+    await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
   } finally { allowReconnect(); }
   await expect.poll(() => page.evaluate(() => window.latestAgentEventSource.readyState)).toBe(1);
   await expect(liveCount).toHaveText('8');
   await expect(liveRate).toHaveCount(0);
   await expect(liveRate).toBeVisible();
-  mark('PASS live reconnect: rate stops during interruption and the same reply acquires a fresh baseline after the real SSE replay');
+  await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS live reconnect: manual fold stays closed during interruption and real SSE replay; rate acquires a fresh baseline');
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(liveRate).toHaveCount(0);
   await expect(liveCount).toHaveCount(0);
@@ -548,6 +571,102 @@ await withAcceptanceCleanup(async () => {
     mark(`PASS ${mobile ? '375px dark' : '1280px light'}: folded aggregate, two top-level calls, step-owned cache miss, separate answer usage and written file`);
   }
   await checkHistoryMetrics(page, false);
+  const switchSession = async (id) => {
+    const link = page.locator(`a[href*="session=turn-${id}"]`);
+    if (!(await link.isVisible())) await page.getByRole('button', { name: /^Show more/ }).click();
+    await link.click();
+  };
+  await switchSession('reading');
+  const readingGroups = page.getByRole('button', { name: /^Process details/ });
+  const firstGroup = readingGroups.nth(0);
+  const secondGroup = readingGroups.nth(1);
+  const firstSteps = firstGroup.locator('..');
+  const secondSteps = secondGroup.locator('..');
+  const firstStep = firstSteps.getByRole('button', { name: /Unique nested search phrase/ });
+  const secondStep = secondSteps.getByRole('button', { name: /Second process paragraph/ });
+  await firstGroup.click();
+  await firstStep.click();
+  await firstStep.click();
+  await firstGroup.click();
+  await expect(firstGroup).toHaveAttribute('aria-expanded', 'false');
+  await secondGroup.click();
+  await secondStep.click();
+  await expect(secondStep).toHaveAttribute('aria-expanded', 'true');
+  await page.getByText('Last reading answer', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(firstGroup).not.toBeInViewport();
+  const searchToggle = page.getByRole('button', { name: 'Search conversations', exact: true });
+  await searchToggle.click();
+  await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill('Unique nested search phrase');
+  await page.getByRole('button', { name: /Reading position fixture.*Unique nested search phrase/ }).click();
+  const searchHit = firstSteps.locator('[data-message-text]').filter({ hasText: 'Unique nested search phrase.' });
+  await expect(firstGroup).toHaveAttribute('aria-expanded', 'true');
+  await expect(firstStep).toHaveAttribute('aria-expanded', 'true');
+  await expect(searchHit).toBeInViewport();
+  const highlightedHit = await searchHit.evaluate((element) => {
+    let scroller = element.parentElement;
+    while (getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement;
+    return { highlighted: element.getAnimations().length > 0, offset: Math.round(element.getBoundingClientRect().top - scroller.getBoundingClientRect().top) };
+  });
+  assert.deepEqual(highlightedHit, { highlighted: true, offset: 16 });
+  await expect(firstSteps.getByRole('button', { name: /Before the indexed block/ })).toHaveAttribute('aria-expanded', 'false');
+  await searchToggle.click();
+  await expect(page.locator('.transcript-rows > [data-entry-id="e6"]')).toHaveCount(1);
+  const measure = (action, entryId, offset) => page.locator('.transcript-rows').evaluate((rows, options) => {
+    let scroller = rows.parentElement;
+    while (getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement;
+    const row = rows.querySelector(`:scope > [data-entry-id="${options.entryId}"]`);
+    if (options.action === 'anchor') scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - options.offset;
+    if (options.action === 'tail') scroller.scrollTop = scroller.scrollHeight;
+    return {
+      offset: Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+      tailGap: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop),
+    };
+  }, { action, entryId, offset });
+  mark(`PASS nested search: assistant entry e1, block 2 opens the group and step and highlights the text at ${highlightedHit.offset}px`);
+  await firstGroup.click();
+  await expect(firstGroup).toHaveAttribute('aria-expanded', 'false');
+  await measure('anchor', 'e6', -31);
+  const anchored = await measure('read', 'e6');
+  assert.equal(anchored.offset, -31);
+  await switchSession('tool');
+  await expect(page.getByText('Tool question', { exact: true })).toBeVisible();
+  await expect(readingGroups).toHaveCount(1);
+  await expect(firstGroup).toHaveAttribute('aria-expanded', 'true');
+  await switchSession('reading');
+  const checkAnchoredReading = async () => {
+    await expect(firstGroup).toHaveAttribute('aria-expanded', 'false');
+    await expect(secondGroup).toHaveAttribute('aria-expanded', 'true');
+    await expect(secondStep).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(async () => (await measure('read', 'e6')).offset).toBe(anchored.offset);
+  };
+  await checkAnchoredReading();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await checkAnchoredReading();
+  mark(`PASS switch and reload: e6 restored at ${anchored.offset}px, first group folded and second group and step expanded`);
+  await measure('tail', 'e6');
+  await switchSession('plain');
+  await expect(page.getByText('Plain answer', { exact: true })).toBeVisible();
+  await switchSession('reading');
+  await expect.poll(async () => (await measure('read', 'e6')).tailGap).toBeLessThanOrEqual(1);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect.poll(async () => (await measure('read', 'e6')).tailGap).toBeLessThanOrEqual(1);
+  mark('PASS switch and reload: tail remains within 1px of the scroll end');
+  const olderPages = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/sessions/turn-paged-search/context' && url.searchParams.has('before')) olderPages.push(url.searchParams.get('tail'));
+  });
+  await searchToggle.click();
+  await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill('Unique older process search phrase');
+  await expect(page.getByRole('button', { name: /Paged search fixture.*Unique older process search phrase/ })).toBeVisible();
+  await page.getByRole('button', { name: /Paged search fixture.*Unique older process search phrase/ }).click();
+  const olderHit = page.locator('[data-entry-id="e1"] [data-message-text]').filter({ hasText: 'Unique older process search phrase.' });
+  await expect(olderHit).toBeInViewport();
+  assert.ok(await olderHit.evaluate((element) => element.getAnimations().length > 0));
+  assert.deepEqual(olderPages, ['200']);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(olderHit).toBeInViewport();
+  mark('PASS paged search: one existing 200-entry fetch resolves e1 block 1, and reload restores the revealed historical position');
   const mobile = await browser.newContext({ locale: 'en-US', viewport: { width: 375, height: 812 }, colorScheme: 'dark', isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   await mobile.route((url) => url.origin !== base, (route) => route.abort());
   page = await mobile.newPage();

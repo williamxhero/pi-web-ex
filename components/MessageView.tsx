@@ -22,6 +22,7 @@ import { editPreviewFile } from "@/lib/edit-preview";
 import { applyPatchPreviewToFiles, applyPatchResultHasFailures, extractApplyPatchPaths, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
 import { isApplyPatchToolName, isEditToolName, isWriteToolName } from "@/lib/tool-names";
 import { isToolCallExpanded, setToolCallExpanded } from "@/lib/tool-call-expansion";
+import { useProcessDisclosure } from "@/hooks/useProcessDisclosure";
 import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thinking-expansion-preference";
 import { TurnWrittenFiles } from "./TurnWrittenFiles";
 import type { WrittenFile } from "@/lib/turn-written-files";
@@ -167,6 +168,7 @@ interface Props {
   isStreaming?: boolean;
   /** The group header describes this block while its detail is shown in place. */
   inProcess?: boolean;
+  processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
   /** Visible blocks may be split across the group and the live answer. Estimate from the whole reply. */
   streamContent?: AssistantContentBlock[];
@@ -270,12 +272,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -285,7 +287,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     if ((message as CustomMessage).customType === "compaction") {
       return <CompactionMessageView message={message as CustomMessage} />;
     }
-    return <CustomMessageView message={message as CustomMessage} inProcess={inProcess} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
+    return <CustomMessageView message={message as CustomMessage} inProcess={inProcess} disclosure={inProcess ? { sessionId, entryId, pendingId: processMessageKey, part: "custom" } : undefined} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
@@ -295,6 +297,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
     && prev.inProcess === next.inProcess
+    && prev.processMessageKey === next.processMessageKey
     && prev.currentProcessBlock === next.currentProcessBlock
     && prev.streamContent === next.streamContent
     && prev.hideAssistantHeader === next.hideAssistantHeader
@@ -607,6 +610,7 @@ function AssistantMessageView({
   message,
   isStreaming,
   inProcess,
+  processMessageKey,
   currentProcessBlock,
   streamContent,
   hideAssistantHeader,
@@ -630,6 +634,7 @@ function AssistantMessageView({
   message: AssistantMessage;
   isStreaming?: boolean;
   inProcess?: boolean;
+  processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
   streamContent?: AssistantContentBlock[];
   hideAssistantHeader?: boolean;
@@ -784,7 +789,7 @@ function AssistantMessageView({
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} inProcess={inProcess} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -909,35 +914,34 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, inProcess, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+type ProcessDisclosure = Parameters<typeof useProcessDisclosure>[0];
+
+function BlockView({ block, inProcess, processMessageKey, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; processMessageKey?: string; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   const { t } = useI18n();
+  const disclosure = inProcess ? { sessionId, entryId, pendingId: processMessageKey, part: `block:${blockIndex}` } : undefined;
   if (block.type === "text") {
     const text = <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
     return inProcess && !currentProcess
-      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} reveal={searchTarget}>{text}</ProcessStep>
+      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
       : text;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} inProcess={inProcess} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
   const src = imageSrc(block);
   if (!src) return null;
   const image = <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
-  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} reveal={searchTarget}>{image}</ProcessStep> : image;
+  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
 }
 
-function ProcessStep({ label, preview, reveal, children }: { label: string; preview?: string; reveal?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const expanded = reveal || open;
-  useEffect(() => {
-    if (reveal) setOpen(true);
-  }, [reveal]);
+function ProcessStep({ label, preview, reveal, disclosure, children }: { label: string; preview?: string; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
+  const [expanded, setOpen] = useProcessDisclosure({ ...disclosure, reveal });
   return (
     <div className="process-step">
       <button className="process-step-toggle" type="button" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
@@ -985,9 +989,10 @@ function ThinkingText({ text: rawText }: { text: string }) {
   return pieces.map((piece, index) => <div key={index}>{piece.text}</div>);
 }
 
-export function ThinkingBlock({ block, inProcess, currentProcess, reveal, duration, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, reveal, duration, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
   inProcess?: boolean;
+  disclosure?: ProcessDisclosure;
   currentProcess?: boolean;
   reveal?: boolean;
   duration?: number;
@@ -996,11 +1001,8 @@ export function ThinkingBlock({ block, inProcess, currentProcess, reveal, durati
   blockIndex: number;
 }) {
   const { t } = useI18n();
-  const [userExpanded, setExpanded] = useState(() => !inProcess && isThinkingExpandedByDefault());
-  const expanded = currentProcess || reveal || userExpanded;
-  useEffect(() => {
-    if (reveal) setExpanded(true);
-  }, [reveal]);
+  const [userExpanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !inProcess && isThinkingExpandedByDefault() });
+  const expanded = currentProcess || userExpanded;
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1024,7 +1026,7 @@ export function ThinkingBlock({ block, inProcess, currentProcess, reveal, durati
     const onChange = () => setExpanded(isThinkingExpandedByDefault());
     window.addEventListener(THINKING_EXPANDED_EVENT, onChange);
     return () => window.removeEventListener(THINKING_EXPANDED_EVENT, onChange);
-  }, [inProcess]);
+  }, [inProcess, setExpanded]);
 
   // Load deferred history content whenever the block is expanded.
   // loadThinkingContent() memoizes in-flight promises and drops failed ones
@@ -1089,7 +1091,7 @@ export function ThinkingBlock({ block, inProcess, currentProcess, reveal, durati
         aria-expanded={expanded}
         aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`}
         title={t("i18n.thinking")}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => setExpanded(!expanded)}
         style={{
           display: "inline-flex",
           alignItems: "center",
@@ -1176,7 +1178,7 @@ export function ToolClockTime({ clock, className }: { clock: ToolClock; classNam
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, inProcess, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; disclosure?: ProcessDisclosure; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
@@ -1191,14 +1193,11 @@ function ToolCallBlock({ block, inProcess, currentProcess, reveal, result, notRu
     status: webCardStatus,
     ...(result ? { result: { content: result.content, details: result.details } } : {}),
   }), [block.toolCallId, block.toolName, block.input, webCardStatus, result]);
-  const [userExpanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
-  const expanded = currentProcess || reveal || userExpanded;
-  useEffect(() => {
-    if (reveal) setExpanded(true);
-  }, [reveal]);
+  const [userExpanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !disclosure && isToolCallExpanded(block.toolCallId) });
+  const expanded = currentProcess || userExpanded;
   const toggleExpanded = () => {
     const next = !expanded;
-    setToolCallExpanded(block.toolCallId, next);
+    if (!disclosure) setToolCallExpanded(block.toolCallId, next);
     setExpanded(next);
   };
   const writtenFileText = getWrittenFileText(block);
@@ -2034,11 +2033,11 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, inProcess, cwd, onOpenFile, onOpenSubagent }: { message: CustomMessage; inProcess?: boolean; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void }) {
+function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, onOpenSubagent }: { message: CustomMessage; inProcess?: boolean; disclosure?: ProcessDisclosure; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void }) {
   const { t } = useI18n();
   // Match pi's TUI default for extension messages, with a collapsed preview for Pi Web completions.
   const isSubagentNotification = message.customType === "pi-web:subagent-notification";
-  const [contentExpanded, setContentExpanded] = useState(!inProcess && !isSubagentNotification);
+  const [contentExpanded, setContentExpanded] = useProcessDisclosure({ ...disclosure, defaultExpanded: !inProcess && !isSubagentNotification });
   const subagent = isSubagentNotification && isSubagentToolDetails(message.details) ? message.details : null;
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -2083,7 +2082,7 @@ function CustomMessageView({ message, inProcess, cwd, onOpenFile, onOpenSubagent
           <button
             type="button"
             className={inProcess ? "process-step-toggle" : undefined}
-            onClick={() => setContentExpanded((v) => !v)}
+            onClick={() => setContentExpanded(!contentExpanded)}
             aria-expanded={contentExpanded}
             title={contentExpanded ? t("i18n.collapse") : t("i18n.expand")}
             style={inProcess ? undefined : {

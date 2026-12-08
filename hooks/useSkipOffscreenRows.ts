@@ -44,7 +44,7 @@ function rowOf(rows: Node, node: Node | null): Node | null {
  * container; see `useSkipOffscreenRows`. Returns the cleanup, or null when the
  * browser cannot skip rows or `rows` has no scroll container.
  */
-export function skipOffscreenRows(rows: HTMLElement): (() => void) | null {
+export function skipOffscreenRows(rows: HTMLElement, reveal?: { current: ((row: HTMLElement) => void) | null }): (() => void) | null {
   const scroller = scrollParent(rows);
   if (!scroller || typeof IntersectionObserver === "undefined" || typeof ResizeObserver === "undefined" || !CSS.supports?.("content-visibility", "auto")) return null;
 
@@ -56,6 +56,7 @@ export function skipOffscreenRows(rows: HTMLElement): (() => void) | null {
     row.style.removeProperty("contain-intrinsic-block-size");
     skipped.delete(row);
   };
+  if (reveal) reveal.current = (row) => { if (skipped.has(row)) unskip(row); };
   // The size alone, without `auto`: a size the browser remembered from an
   // earlier layout of the row is not what it has laid out now.
   const skip = (targets: HTMLElement[]) => {
@@ -174,6 +175,7 @@ export function skipOffscreenRows(rows: HTMLElement): (() => void) | null {
   document.fonts?.addEventListener("loadingdone", remeasureAll);
 
   return () => {
+    if (reveal) reveal.current = null;
     if (widthTimer) clearTimeout(widthTimer);
     near.disconnect();
     far.disconnect();
@@ -204,14 +206,14 @@ export function skipOffscreenRows(rows: HTMLElement): (() => void) | null {
  * shadows there. The returned callback ref goes on the element whose children
  * are the rows.
  */
-export function useSkipOffscreenRows(rowsRef?: RefObject<HTMLElement | null>) {
+export function useSkipOffscreenRows(rowsRef?: RefObject<HTMLElement | null>, reveal?: RefObject<((row: HTMLElement) => void) | null>) {
   return useCallback((rows: HTMLElement | null) => {
     if (rowsRef) rowsRef.current = rows;
     if (!rows) return;
-    const cleanup = skipOffscreenRows(rows);
+    const cleanup = skipOffscreenRows(rows, reveal);
     return () => {
       if (rowsRef) rowsRef.current = null;
       cleanup?.();
     };
-  }, [rowsRef]);
+  }, [rowsRef, reveal]);
 }
