@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect as playwrightExpect } from 'playwright/test';
-import { closeOwnedBrowser, stopOwnedTree, withAcceptanceCleanup } from './owned-process.mjs';
+import { closeBrowserAndStopOwnedTree, withAcceptanceCleanup } from './owned-process.mjs';
 
 const expect = playwrightExpect.configure({ timeout: 15_000 });
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -236,7 +236,7 @@ await withAcceptanceCleanup(async () => {
   mark('PASS 375×812 dark: tap disclosure, one image answer, plain text, no visible process, tool-only, attachment-only, error, stop and truncation');
 }, async () => {
   if (page && !page.isClosed()) await page.screenshot({ path: join(work, 'last.png'), timeout: 5000 }).catch(() => {});
-  const cleanup = await Promise.allSettled([closeOwnedBrowser(browser), stopOwnedTree(server, log), closeHttp(modelServer)]);
+  const cleanup = await Promise.allSettled([closeBrowserAndStopOwnedTree(browser, server, log), closeHttp(modelServer)]);
   for (const result of cleanup) if (result.status === 'rejected') mark(`cleanup failed: ${result.reason}`);
   await writeFile(join(work, 'proof.log'), `${observations.join('\n')}\n`);
   log.end();

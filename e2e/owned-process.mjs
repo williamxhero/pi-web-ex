@@ -38,6 +38,43 @@ export async function closeOwnedBrowser(browser, { deadline = 7000 } = {}) {
   }
 }
 
+export async function closeBrowserAndStopOwnedTree(browser, process, log, {
+  quietPeriod = 1500, settleDeadline = 5000, ...stopOptions
+} = {}) {
+  await withAcceptanceCleanup(() => closeOwnedBrowser(browser), async () => {
+    if (process?.pid && !exited(process)) {
+      // Closing the browser releases SSE and stops new requests. Let any final
+      // Next work drain before taskkill takes its snapshot of the process tree.
+      const started = Date.now();
+      const settleReason = await new Promise(resolve => {
+        let quietTimer;
+        const restartQuietTimer = () => {
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(() => resolveAndClear('quiet period'), quietPeriod);
+        };
+        const deadlineTimer = setTimeout(() => resolveAndClear('deadline'), settleDeadline);
+        const onExit = () => resolveAndClear('server exit');
+        process.once('exit', onExit);
+        process.stdout?.on('data', restartQuietTimer);
+        process.stderr?.on('data', restartQuietTimer);
+        restartQuietTimer();
+        // The winner resolves the wait and releases all listeners and timers.
+        function resolveAndClear(reason) {
+          clearTimeout(quietTimer);
+          clearTimeout(deadlineTimer);
+          process.removeListener('exit', onExit);
+          process.stdout?.removeListener('data', restartQuietTimer);
+          process.stderr?.removeListener('data', restartQuietTimer);
+          resolve(reason);
+        }
+      });
+      log.write(`Server settle: ${settleReason} after ${Date.now() - started}ms
+`);
+    }
+    await stopOwnedTree(process, log, stopOptions);
+  });
+}
+
 export async function withAcceptanceCleanup(run, cleanup) {
   let original;
   try { return await run(); }
