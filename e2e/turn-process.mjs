@@ -23,6 +23,16 @@ for (const dir of [agent, project, home]) await mkdir(dir);
 const log = createWriteStream(join(work, 'next.log'));
 const observations = [];
 const mark = (text) => { observations.push(text); console.log(text); };
+const repairFailures = [];
+async function checkRepair(name, check) {
+  try {
+    await check();
+    mark(`PASS repair: ${name}`);
+  } catch (error) {
+    repairFailures.push(error);
+    mark(`FAIL repair: ${name}\n${error.message}`);
+  }
+}
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -54,7 +64,11 @@ const modelServer = createServer(async (req, res) => {
 let server, browser, page, nextPort, providerPort;
 await withAcceptanceCleanup(async () => {
   const installed = async (name) => JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'))).version;
-  mark(`head=${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim()} next=${await installed('next')} sdk=${await installed('@earendil-works/pi-coding-agent')}`);
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: root, shell: false, windowsHide: true, encoding: 'utf8',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+  }).trim();
+  mark(`head=${head} next=${await installed('next')} sdk=${await installed('@earendil-works/pi-coding-agent')}`);
   providerPort = await listen(modelServer);
   await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true }, compaction: { keepRecentTokens: 12 } }));
   await writeFile(join(agent, 'models.json'), JSON.stringify({ providers: { fixture: {
@@ -78,10 +92,15 @@ await withAcceptanceCleanup(async () => {
         parameters: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
         async execute(_id, { label }, signal, update, ctx) {
           update?.({ content: [{ type: 'text', text: 'Progress from ' + label }], details: {} });
+          if (label === 'throws') {
+            update?.({ content: [{ type: 'text', text: 'Latest output before throw' }], details: {} });
+            throw new Error('Fixture really threw');
+          }
           while (!existsSync(join(ctx.cwd, label + '.release'))) await setTimeout(30, undefined, { signal });
-          if (label === 'first') return {
-            content: [{ type: 'text', text: 'Partial output from first\\nFailure from first' }], details: {}, isError: true,
-          };
+          if (label === 'first') {
+            update?.({ content: [{ type: 'text', text: 'Partial output from first' }], details: {} });
+            return { content: [{ type: 'text', text: 'Partial output from first\\nFailure from first' }], details: {}, isError: true };
+          }
           return { content: [{ type: 'text', text: 'Result from ' + label }], details: {} };
         },
       });
@@ -137,6 +156,16 @@ await withAcceptanceCleanup(async () => {
       { model: 'final', content: [text('Metrics answer')], usage: usage(17, 29, 530, 97, 0.0123), durationMs: 7000 },
     ]],
     ['plain', 'Plain question', [{ content: [text('Plain answer')] }]],
+    ['notice-duration', 'Notice-only process question', [
+      { content: [], usage: usage(12, 0, 0, 62_000, 0.5001), durationMs: 1000 },
+      { content: [], usage: usage(40, 0, 0, 62_000, 0.6002), durationMs: 2000 },
+      { content: [text('Answer with notice-only process')], durationMs: 7000 },
+    ]],
+    ...['error', 'aborted'].map((stopReason) => [`unrun-${stopReason}`, `Unrun edit after ${stopReason}`, [
+      { content: [{ type: 'toolCall', id: `unrun-${stopReason}`, name: 'edit', arguments: {
+        path: 'unrun.txt', oldText: 'Before the edit', newText: 'After the edit',
+      } }], stopReason, errorMessage: 'Interrupted while generating edit' },
+    ]]),
     ['reading', 'Reading position fixture', [
       { content: [text('Before the indexed block.'), tool, text('Unique nested search phrase.')], stopReason: 'toolUse' },
       { content: [text('First reading answer')] },
@@ -402,6 +431,15 @@ await withAcceptanceCleanup(async () => {
     await expect(parallelGroup).toContainText('1 of 2 tools finished');
     await expect(parallelBody.getByText(/Partial output from first/)).toBeVisible();
     await expect(parallelBody.getByText(/Failure from first/)).toBeVisible();
+    await expect(parallelBody.getByText(/Partial output from first/)).toHaveCount(1);
+    const secondClock = secondCall.getByText(/^\d+\.\d+s$/);
+    await expect(secondClock).toBeVisible();
+    const clockBefore = await secondClock.innerText();
+    await expect(secondClock).not.toHaveText(clockBefore);
+    await checkRepair('expanded group shows one clock per call', () => expect(parallelBody.getByText(/^\d+\.\d+s$/)).toHaveCount(2));
+    await parallelGroup.click();
+    await expect(parallelGroup.getByText(/^\d+\.\d+s$/)).toBeVisible();
+    await parallelGroup.click();
     await expect.poll(() => completions.length).toBe(3);
   } finally {
     await writeFile(join(project, 'first.release'), '');
@@ -434,6 +472,7 @@ await withAcceptanceCleanup(async () => {
   await expect(activeGroup).toContainText('process_choice');
   const choice = page.frameLocator('iframe[title="process_choice"]').getByRole('button', { name: 'Answer the waiting tool' });
   await expect(choice).toBeVisible();
+  await checkRepair('folded group identifies blocking tool-card input', () => expect(activeGroup).toContainText('Waiting for your response'));
   await choice.click();
   await expect.poll(() => completions.length).toBe(6);
   assert.match(JSON.stringify(completions[5].messages), /Choice received: selected/);
@@ -491,7 +530,10 @@ await withAcceptanceCleanup(async () => {
   await expect.poll(() => completions.length).toBe(9);
   const failing = completions[8];
   failing.send({ role: 'assistant', content: 'Checking a missing file.' });
-  failing.send({ tool_calls: [{ index: 0, id: 'call_missing', type: 'function', function: { name: 'read', arguments: '{"path":"missing.txt"}' } }] });
+  failing.send({ tool_calls: [
+    { index: 0, id: 'call_missing', type: 'function', function: { name: 'read', arguments: '{"path":"missing.txt"}' } },
+    { index: 1, id: 'call_throws', type: 'function', function: { name: 'fixture_step', arguments: '{"label":"throws"}' } },
+  ] });
   failing.finish('tool_calls');
   await expect.poll(() => completions.length).toBe(10);
   assert.match(JSON.stringify(completions[9].messages), /ENOENT|not found|no such file/i);
@@ -502,6 +544,15 @@ await withAcceptanceCleanup(async () => {
   await group.last().click();
   await group.last().locator('..').getByRole('button', { name: /read.*missing\.txt/ }).click();
   await expect(group.last().locator('..').getByText(/ENOENT|not found|no such file/i)).toBeVisible();
+  const threw = group.last().locator('..').getByRole('button', { name: /fixture_step.*throws.*Failed/i });
+  await threw.click();
+  const thrownStep = threw.locator('xpath=../..');
+  await expect(thrownStep.getByText(/Fixture really threw/)).toBeVisible();
+  await checkRepair('canonical failure shows only the latest progress on its own call', async () => {
+    await expect(thrownStep.getByText(/Latest output before throw/)).toBeVisible();
+    await expect(thrownStep.getByText(/Progress from throws/)).toHaveCount(0);
+    await expect(group.last().locator('..').getByText(/Latest output before throw/)).toHaveCount(1);
+  });
   mark('PASS 1280×800: the failing tool retains its error while the same run proceeds to an answer');
 
   // Exercise a reconnect in a separate turn so its catch-up cannot affect the tool/fold proof.
@@ -541,6 +592,11 @@ await withAcceptanceCleanup(async () => {
   await expect(liveRate).toBeVisible();
   await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
   mark('PASS live reconnect: manual fold stays closed during interruption and real SSE replay; rate acquires a fresh baseline');
+  const liveProse = transcript.getByText('A separate reply streams slowly.', { exact: true });
+  await expect(liveProse).toBeVisible();
+  reconnectReply.send({ reasoning_content: 'Reasoning after the visible answer began' });
+  await expect(liveRow).toContainText('Thinking');
+  await checkRepair('later thinking leaves streamed prose visible', () => expect(liveProse).toBeVisible());
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(liveRate).toHaveCount(0);
   await expect(liveCount).toHaveCount(0);
@@ -629,7 +685,7 @@ await withAcceptanceCleanup(async () => {
   const anchored = await measure('read', 'e6');
   assert.equal(anchored.offset, -31);
   await switchSession('tool');
-  await expect(page.getByText('Tool question', { exact: true })).toBeVisible();
+  await expect(transcript.getByText('Tool question', { exact: true })).toBeVisible();
   await expect(readingGroups).toHaveCount(1);
   await expect(firstGroup).toHaveAttribute('aria-expanded', 'true');
   await switchSession('reading');
@@ -767,6 +823,22 @@ await withAcceptanceCleanup(async () => {
     await expect(history.getByText(notice, { exact: typeof notice === 'string' })).toBeVisible();
     await expect(history.getByRole('button', { name: 'Compact context', exact: true })).toHaveCount(id === 'length' ? 1 : 0);
   }
+  for (const [severity, notice] of [['error', /Interrupted while generating edit/], ['aborted', 'Stopped']]) {
+    const history = await openHistory(`unrun-${severity}`);
+    const edit = history.getByRole('button', { name: /edit.*unrun\.txt/ });
+    await checkRepair(`${severity}: unexecuted edit reports it did not run`, () => expect(edit).toContainText('Did not run'));
+    await edit.click();
+    await checkRepair(`${severity}: expanded edit has arguments and one interruption notice`, async () => {
+      const editStep = edit.locator('xpath=../..');
+      await expect(editStep.getByText('Before the edit', { exact: true })).toBeVisible();
+      await expect(editStep.getByText(/Old text|oldText/i)).toBeVisible();
+      await expect(history.getByText(notice, { exact: typeof notice === 'string' })).toHaveCount(1);
+    });
+  }
+  const noticeOnly = await openHistory('notice-duration');
+  await expect(noticeOnly.getByText(/cache miss/i)).toBeVisible();
+  await expect(historyGroup).toHaveCount(0);
+  await checkRepair('duration stays with the answer when only notices precede it', () => expect(noticeOnly.getByText('took 7s', { exact: true })).toBeVisible());
   const partialLength = await openHistory('partial-length');
   await expect(partialLength.getByText('A partial answer at the output limit.', { exact: true })).toBeVisible();
   await expect(partialLength.getByRole('button', { name: 'Compact context', exact: true })).toHaveCount(0);
@@ -779,6 +851,7 @@ await withAcceptanceCleanup(async () => {
   await expect(page.getByText('E2E select result: Option 1', { exact: true })).toBeVisible();
   await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
   mark('PASS 375×812: a touch selection settles while the process group stays folded');
+  if (repairFailures.length) throw new AggregateError(repairFailures, 'Turn process repair assertions failed');
 }, async () => {
   if (page && !page.isClosed()) await page.screenshot({ path: join(work, 'last.png'), timeout: 5000 }).catch(() => {});
   const cleanup = await Promise.allSettled([closeBrowserAndStopOwnedTree(browser, server, log, { quietPeriod: 3000 }), closeHttp(modelServer)]);

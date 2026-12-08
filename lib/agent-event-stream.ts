@@ -288,11 +288,13 @@ export function createAgentEventStream(
           toolUpdateTimer ??= setTimeout(flushToolUpdates, TOOL_UPDATE_COALESCE_MS);
           return;
         }
-        // The end supersedes a partial result still waiting here, and the client
-        // would treat one arriving after the end as a tool that is running again.
-        // agent_end does the same for any tool call whose end never came.
+        // Successful results supersede pending progress. A failure can carry
+        // just the error, so send that call's last pending update before its end.
+        // An update after the end would make the client mark the call running again.
         if (clientEvent.type === "tool_execution_end") {
+          const pending = pendingToolUpdates.get(clientEvent.toolCallId);
           pendingToolUpdates.delete(clientEvent.toolCallId);
+          if (clientEvent.isError && pending) encode(pending, { droppable: true });
         } else if (clientEvent.type === "agent_end") {
           pendingToolUpdates.clear();
         }

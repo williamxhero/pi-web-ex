@@ -171,6 +171,7 @@ interface Props {
   processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
   hideAssistantHeader?: boolean;
+  toolsNotRun?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
@@ -270,12 +271,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -298,6 +299,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.processMessageKey === next.processMessageKey
     && prev.currentProcessBlock === next.currentProcessBlock
     && prev.hideAssistantHeader === next.hideAssistantHeader
+    && prev.toolsNotRun === next.toolsNotRun
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
     && prev.modelNames === next.modelNames
@@ -594,7 +596,7 @@ export function AssistantMessageHeader({ modelName, estimatedTokens = 0, tps = n
           {tps !== null && (
             // Room for `99.9 t/s` plus a pixel of glyph rounding; a faster rate widens it.
             <span style={{ marginLeft: 6, padding: "1px 6px", minWidth: "calc(8ch + 1px)", boxSizing: "content-box", textAlign: "center", borderRadius: 4, background: bg, color: "#fff", fontSize: 11, fontWeight: 400 }}>
-              {tps.toFixed(1)} t/s
+              {t("chat.tokensPerSecond", { rate: tps.toFixed(1) })}
             </span>
           )}
         </span>
@@ -610,6 +612,7 @@ function AssistantMessageView({
   processMessageKey,
   currentProcessBlock,
   hideAssistantHeader,
+  toolsNotRun,
   toolResults,
   toolClocks,
   modelNames,
@@ -633,6 +636,7 @@ function AssistantMessageView({
   processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
   hideAssistantHeader?: boolean;
+  toolsNotRun?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   toolClocks?: ToolClocks;
   modelNames?: Record<string, string>;
@@ -784,7 +788,7 @@ function AssistantMessageView({
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={toolsNotRun || aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -1196,6 +1200,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
   };
   const writtenFileText = getWrittenFileText(block);
   const inputStr = writtenFileText ?? getToolCallInputText(block);
+  const didNotRun = Boolean(notRun && !result);
   const isStreamingInput = block.rawInput !== undefined;
   const isEditTool = isEditToolName(block.toolName);
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
@@ -1203,7 +1208,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
   // one file its result's patch changed, the path its TUI renderer shows.
   const resultDiffText = resultDiff?.text;
   const resultPatchPath = useMemo(() => singlePatchPath(resultDiffText), [resultDiffText]);
-  const patchFiles = getApplyPatchFiles(block, result);
+  const patchFiles = didNotRun ? null : getApplyPatchFiles(block, result);
   // An edit whose arguments are complete and whose result has not arrived yet:
   // the diff its edits make, until the result's own diff replaces it (#1625).
   // A call that will never run (its message aborted or failed) gets none: pi's
@@ -1249,7 +1254,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
   const imageUnsupportedBy = readImageUnsupportedModel(block.toolName, result?.details);
   const codemodeCallCount = codemode ? codemode.calls.length + codemode.omitted : 0;
   // Open requests render above the transcript while their tool rows can be folded.
-  const showWebCard = webCard !== null && webCard.requestId === null && !webCardFailed && !isStreamingInput;
+  const showWebCard = webCard !== null && webCard.requestId === null && !webCardFailed && !isStreamingInput && !didNotRun;
   const inputPreview = patchLabel ?? (codemode ? codemodeScriptPreview(codemode.code) : toolInputPreview(block.input, resultPatchPath, block.toolName));
 
   return (
@@ -1301,7 +1306,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
           <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
             {isStreamingInput ? t("chat.generatingToolInput") : inputPreview}
           </span>
-          {inProcess && (isError || notRun) ? <span className="process-step-failed">{t(notRun && !result ? "chat.processToolNotRun" : "chat.processToolFailed")}</span> : null}
+          {inProcess && (isError || didNotRun) ? <span className="process-step-failed">{t(didNotRun ? "chat.processToolNotRun" : "chat.processToolFailed")}</span> : null}
           {inProcess && isRunning && <span className="process-step-metric">{t("chat.processToolRunning")}</span>}
           {inProcess && !isRunning && !isError && result && <span className="process-step-metric">{t("chat.processToolDone")}</span>}
           {codemodeCallCount > 0 && (
@@ -1337,7 +1342,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
 
       {!showWebCard && (<>
       {/* ── Expanded: input args (only when no richer view exists); a codemode script in place of its JSON ── */}
-      {expanded && (isStreamingInput || !isEditTool || (!result && !notRun && !editPreview)) && !patchFiles && (
+      {expanded && (isStreamingInput || !isEditTool || (!result && !editPreview)) && !patchFiles && (
         toolFields ? (
           <div
             style={{

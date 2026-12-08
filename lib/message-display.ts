@@ -225,6 +225,18 @@ function isFinalAnswerBlock(block: AssistantContentBlock): boolean {
   return block.type === "text" || block.type === "image";
 }
 
+export function splitStreamingAssistantBlocks(message: AssistantMessage): { answerBlocks: AssistantContentBlock[]; processBlocks: AssistantContentBlock[] } {
+  const blocks = getDisplayableAssistantBlocks(message, { isStreaming: true });
+  const lastToolIndex = blocks.findLastIndex((block) => block.type === "toolCall");
+  const answerBlocks: AssistantContentBlock[] = [];
+  const processBlocks: AssistantContentBlock[] = [];
+  blocks.forEach((block, index) => {
+    if (index > lastToolIndex && isFinalAnswerBlock(block)) answerBlocks.push(block);
+    else processBlocks.push(block);
+  });
+  return { answerBlocks, processBlocks };
+}
+
 export function splitFinalAssistantBlocks(
   message: AssistantMessage,
   options: DisplayOptions = {},

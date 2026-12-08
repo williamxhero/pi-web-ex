@@ -8,6 +8,8 @@ export interface FinalAnswerViews {
   answer: AssistantMessage | null;
   /** What the message did before its answer, inside the process group. */
   process: AssistantMessage;
+  /** Rendering the outcome under the answer leaves unexecuted calls in the process. */
+  toolsNotRun: boolean;
   writtenFiles?: WrittenFile[];
 }
 
@@ -41,15 +43,16 @@ export function getFinalAnswerViews(
   if (cached) return cached;
 
   const { answerBlocks } = splitFinalAssistantBlocks(message);
+  const toolsNotRun = getAssistantErrorMessage(message) !== null || isAssistantAborted(message);
   const answer = answerBlocks.length > 0
-    || getAssistantErrorMessage(message)
+    || toolsNotRun
     || isAssistantTruncated(message)
-    || isAssistantAborted(message)
     ? withAssistantBlocks(message, answerBlocks)
     : null;
   const processEnd = message.content.indexOf(answerBlocks[0]);
   const views: FinalAnswerViews = {
     answer,
+    toolsNotRun,
     // Keep the original prefix so deferred thinking retains its stored block indices.
     process: withAssistantBlocks(
       message,

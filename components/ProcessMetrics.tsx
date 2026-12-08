@@ -23,7 +23,7 @@ export function LiveProcessMetrics({ message, modelNames, ratePaused, t }: {
     <span className={styles.metrics}>
       {model && <span className={styles.model} title={model}><span>{model}</span></span>}
       {estimatedTokens > 0 && <span className={styles.count} title={t("i18n.estimatedTokens")}>{estimatedTokens}</span>}
-      {estimatedTokens > 0 && tps !== null && <span className={styles.rate}><span>{tps.toFixed(1)} t/s</span></span>}
+      {estimatedTokens > 0 && tps !== null && <span className={styles.rate}><span>{t("chat.tokensPerSecond", { rate: tps.toFixed(1) })}</span></span>}
     </span>
   );
 }

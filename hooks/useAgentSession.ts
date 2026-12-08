@@ -136,6 +136,13 @@ function countUserMessages(messages: readonly AgentMessage[], key: string): numb
 
 // The subscription and unmount cleanup must see the latest update even when
 // React batches an incoming event with the switch to another session.
+function withoutToolPartialOutput(outputs: ReadonlyMap<string, ToolResultMessage["content"]>, callId: string) {
+  if (!outputs.has(callId)) return outputs;
+  const next = new Map(outputs);
+  next.delete(callId);
+  return next;
+}
+
 function useTranscriptState<T>(initial: T) {
   const [value, render] = useState(initial);
   const ref = useRef(value);
@@ -388,6 +395,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [activeLeafId, setActiveLeafId] = useState<string | null>(initialSnapshot?.leafId ?? null);
   const [messages, setMessages, messagesRef] = useTranscriptState<AgentMessage[]>(initialSnapshot?.messages ?? []);
   const [activeToolResults, setActiveToolResults] = useState<Map<string, ToolResultMessage>>(new Map());
+  // Keep the last output snapshot for a failure after the canonical error arrives.
+  const [toolPartialOutputs, setToolPartialOutputs] = useState<ReadonlyMap<string, ToolResultMessage["content"]>>(() => new Map());
   // Running tool calls' clocks, on `performance.now()` (lib/tool-clock.ts).
   const [toolClocks, setToolClocks] = useState<ToolClocks>(NO_TOOL_CLOCKS);
   const [entryIds, setEntryIds, entryIdsRef] = useTranscriptState<string[]>(initialSnapshot?.entryIds ?? []);
@@ -451,7 +460,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const extensionUiCountRef = useRef(0);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   const {
-    openExtensionUiCount, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis,
+    openExtensionUiCount, extensionUiWaiting, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis,
     extensionStatuses, extensionWidgets, webCardWaits, webCardFallbacks, webCardsRevision,
     handleExtensionUiRequest: handleExtensionUi, removeExtensionDialog, extensionUiConnected, dropExtensionUiRequests, applyExtensionStatusRead, applyExtensionWidgets,
     sendExtensionCustomInput, answerWebCard, messageWebCard, fallBackWebCard,
@@ -2113,7 +2122,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         if (completed) {
           if (completed.role === "toolResult") {
-            const callId = (completed as ToolResultMessage).toolCallId;
+            const { toolCallId: callId, isError } = completed as ToolResultMessage;
+            if (!isError) setToolPartialOutputs((prev) => withoutToolPartialOutput(prev, callId));
             setToolClocks((prev) => withoutToolClock(prev, callId));
             setActiveToolResults((prev) => {
               if (!prev.has(callId)) return prev;
@@ -2155,6 +2165,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const partialResult = event.partialResult as Partial<ToolResultMessage> | undefined;
         const content = partialResult?.content;
         if (Array.isArray(content)) {
+          if (content.length > 0) {
+            setToolPartialOutputs((prev) => new Map(prev).set(id, content));
+          }
           setActiveToolResults((prev) => {
             const next = new Map(prev);
             next.set(id, {
@@ -2194,6 +2207,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const endedAt = performance.now();
         setToolClocks((prev) => applyToolClockEvent(prev, event, endedAt));
         const result = toolResultFromExecutionEnd(event);
+        if (event.isError === false) setToolPartialOutputs((prev) => withoutToolPartialOutput(prev, id));
         setActiveToolResults((prev) => {
           if (!result && !prev.has(id)) return prev;
           const next = new Map(prev);
@@ -3320,12 +3334,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, hasConversation, activeLeafId, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    data, loading, error, hasConversation, activeLeafId, messages, activeToolResults, toolPartialOutputs, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
     agentRunning, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, compactCancelled, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
+    notices, extensionUiWaiting, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,

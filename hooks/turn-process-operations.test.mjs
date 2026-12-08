@@ -124,4 +124,10 @@ test('parallel extension requests resolve by ID while tool activity and a panel 
   await emit({ type: 'extension_ui_closed', id: 'select' });
   assert.equal(hook.result.extensionDialog.id, 'input');
   assert.equal(hook.result.agentPhase.kind, 'running_tools');
+  assert.equal(hook.result.extensionUiWaiting, true);
+  await emit({ type: 'extension_ui_closed', id: 'input' }, request('card-a-next', { method: 'custom', closed: true }));
+  assert.equal(hook.result.extensionUiWaiting, true, 'the other blocking tool card still awaits a response');
+  await emit(request('card-b', { method: 'custom', closed: true }));
+  assert.equal(hook.result.extensionUiWaiting, false, 'the long-lived panel leaves the running tool state alone');
+  assert.equal(hook.result.agentPhase.kind, 'running_tools');
 });

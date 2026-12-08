@@ -26,10 +26,6 @@
   flex-shrink: 0;
 }
 
-[aria-expanded="true"] .toolClock {
-  display: none;
-}
-
 .metrics > span + span::before {
   content: "";
   flex: none;
