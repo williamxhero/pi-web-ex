@@ -1014,6 +1014,7 @@ export const koLocale: LocalePlugin = {
     "chat.currentReasoning": "현재 추론 강도: {level}",
     "chat.changeToolPreset": "도구 프리셋 변경",
     "chat.stopCompaction": "압축 중지",
+    "chat.compactionCancelled": "압축 취소됨",
     "chat.compactContext": "컨텍스트 압축",
     "chat.compacting": "컨텍스트 압축 중…",
     "chat.compactingQueued": "압축 중… · 대기 {count}건",

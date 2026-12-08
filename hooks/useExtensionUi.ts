@@ -212,7 +212,9 @@ export function useExtensionUi({ sessionIdRef, stateRequestIdRef, addNotice, onA
     const waits = new Map<string, string>();
     for (const request of extensionCustomUis) {
       if (request.webCard && "toolCallId" in request.webCard && !webCardFallbacks.has(request.id)) {
-        waits.set(request.webCard.toolCallId, request.id);
+        const callId = request.webCard.toolCallId;
+        // Keep the active card mounted until its own request settles.
+        if (!waits.has(callId)) waits.set(callId, request.id);
       }
     }
     return waits;

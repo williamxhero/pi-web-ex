@@ -1014,6 +1014,7 @@ export const enMessages = {
   "chat.currentReasoning": "Reasoning level for this turn: {level}",
   "chat.changeToolPreset": "Change tool preset",
   "chat.stopCompaction": "Stop compaction",
+  "chat.compactionCancelled": "Compaction cancelled",
   "chat.compactContext": "Compact context",
   "chat.compacting": "Compacting…",
   "chat.compactingQueued": "Compacting… · {count} queued",

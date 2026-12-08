@@ -1255,7 +1255,8 @@ function ToolCallBlock({ block, inProcess, currentProcess, reveal, result, notRu
   const subagent = isSubagentToolDetails(result?.details) ? result.details : null;
   const imageUnsupportedBy = readImageUnsupportedModel(block.toolName, result?.details);
   const codemodeCallCount = codemode ? codemode.calls.length + codemode.omitted : 0;
-  const showWebCard = webCard !== null && !webCardFailed && !isStreamingInput;
+  // Open requests render above the transcript while their tool rows can be folded.
+  const showWebCard = webCard !== null && webCard.requestId === null && !webCardFailed && !isStreamingInput;
   const inputPreview = patchLabel ?? (codemode ? codemodeScriptPreview(codemode.code) : toolInputPreview(block.input, resultPatchPath, block.toolName));
 
   return (
@@ -1327,7 +1328,7 @@ function ToolCallBlock({ block, inProcess, currentProcess, reveal, result, notRu
       </div>
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
-      {showWebCard && (expanded || webCard.requestId !== null) && (
+      {showWebCard && expanded && (
         <div style={{ borderTop: isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)", background: "var(--bg)" }}>
           <PluginToolCard
             sessionId={webCard.sessionId}

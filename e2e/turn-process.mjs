@@ -4,6 +4,7 @@ import './spec-10-windows-hide.cjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { extensionSource, cardModuleSource, checkExtensionDialogs } from './extension-dialog.mjs';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -55,7 +56,7 @@ await withAcceptanceCleanup(async () => {
   const installed = async (name) => JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'))).version;
   mark(`head=${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim()} next=${await installed('next')} sdk=${await installed('@earendil-works/pi-coding-agent')}`);
   providerPort = await listen(modelServer);
-  await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true } }));
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true }, compaction: { keepRecentTokens: 12 } }));
   await writeFile(join(agent, 'models.json'), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
     models: [
@@ -65,7 +66,8 @@ await withAcceptanceCleanup(async () => {
   } } }));
   await writeFile(join(project, 'sample.txt'), 'Read result from the isolated project');
   const extensions = join(agent, 'extensions');
-  await mkdir(extensions);
+  await mkdir(join(extensions, 'cards'), { recursive: true });
+  await mkdir(join(extensions, 'e2e-web'), { recursive: true });
   await writeFile(join(extensions, 'process-fixture.js'), `
     import { existsSync } from 'node:fs';
     import { join } from 'node:path';
@@ -85,6 +87,37 @@ await withAcceptanceCleanup(async () => {
       });
     }
   `);
+  await writeFile(join(extensions, 'e2e-dialog.ts'), extensionSource);
+  await writeFile(join(extensions, 'e2e-web/card.js'), cardModuleSource);
+  await writeFile(join(extensions, 'process-operation.ts'), `import { setTimeout as delay } from 'node:timers/promises';
+  export default function (pi) {
+    pi.on('user_bash', () => ({ operations: {
+      async exec(_command, _cwd, { onData }) {
+        onData(Buffer.from('Manual fixture output before exit\\n'));
+        await delay(1800);
+        onData(Buffer.from('Manual fixture command finished\\n'));
+        return { exitCode: 0 };
+      },
+    } }));
+    pi.registerTool({
+      name: 'process_choice', label: 'Process choice', description: 'Ask for a choice',
+      parameters: { type: 'object', properties: {} },
+      async execute(toolCallId, _params, _signal, _update, ctx) {
+        const chosen = await ctx.ui.custom(() => {
+          pi.events.emit('pi-web/v1/claim-ui', { toolCallId });
+          return { render: () => ['Fallback choice'], invalidate() {} };
+        });
+        return { content: [{ type: 'text', text: 'Choice received: ' + chosen }] };
+      },
+    });
+    pi.events.emit('pi-web/v1/tool-card', { tool: 'process_choice', entry: './cards/choice.js' });
+  }`);
+  await writeFile(join(extensions, 'cards/choice.js'), `export default function (card) {
+    const button = document.createElement('button');
+    button.textContent = 'Answer the waiting tool';
+    button.onclick = () => card.done('selected');
+    card.el.append(button);
+  }`);
   const sessionDir = join(agent, 'sessions', 'fixture');
   await mkdir(sessionDir, { recursive: true });
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2MsAAAAASUVORK5CYII=';
@@ -126,6 +159,7 @@ await withAcceptanceCleanup(async () => {
     ['image', 'Picture question', [{ content: [thinking, image] }]],
     ['tool', 'Tool question', [{ content: [tool], stopReason: 'toolUse' }]],
     ['attachment', [image], []],
+    ['partial-length', 'Partially answered question', [{ content: [text('A partial answer at the output limit.')], stopReason: 'length' }]],
     ['hidden', 'Hidden reasoning question', [{ content: [{ type: 'thinking', thinking: '' }, text('Answer without visible process')] }]],
     ...['error', 'aborted', 'length'].map((stopReason) => [stopReason, `${stopReason} question`, [
       { content: [text('Partial explanation before the tool'), tool], stopReason: 'toolUse' },
@@ -170,7 +204,7 @@ await withAcceptanceCleanup(async () => {
   }
   browser = await chromium.launch({ headless: true, executablePath: process.env.PI_WEB_TEST_CHROMIUM || undefined, args: ['--disable-background-networking'] });
   mark(`browser=${browser.version()}`);
-  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 }, colorScheme: 'light', serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 }, colorScheme: 'light', permissions: ['clipboard-read', 'clipboard-write'] });
   await context.route((url) => url.origin !== base, (route) => route.abort());
   await context.addInitScript(() => {
     const NativeEventSource = window.EventSource;
@@ -368,6 +402,89 @@ await withAcceptanceCleanup(async () => {
   await parallelGroup.click();
   mark('PASS 1280×800 light: two real tools run in parallel, show their own progress, and one failure preserves the other call and final answer');
 
+  await composer.fill('Ask via the isolated tool card');
+  await composer.press('Enter');
+  await expect.poll(() => completions.length).toBe(5);
+  const blocked = completions[4];
+  const activeGroup = group.last();
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'true');
+  await activeGroup.click();
+  blocked.send({ tool_calls: [{ index: 0, id: 'call_choice', type: 'function', function: { name: 'process_choice', arguments: '{}' } }] });
+  blocked.finish('tool_calls');
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
+  await expect(activeGroup).toContainText('process_choice');
+  const choice = page.frameLocator('iframe[title="process_choice"]').getByRole('button', { name: 'Answer the waiting tool' });
+  await expect(choice).toBeVisible();
+  await choice.click();
+  await expect.poll(() => completions.length).toBe(6);
+  assert.match(JSON.stringify(completions[5].messages), /Choice received: selected/);
+  completions[5].send({ role: 'assistant', content: 'The waiting tool resumed.' });
+  completions[5].finish();
+  await expect(transcript.getByText('The waiting tool resumed.', { exact: true })).toBeVisible();
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS 1280×800: the real blocking tool card accepts an answer while its process stays folded');
+
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+  await composer.fill('!fixture-manual');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(page.getByText('Manual fixture output before exit', { exact: true })).toBeVisible();
+  await expect(page.getByText('Manual fixture command finished', { exact: true })).toHaveCount(0);
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText(/fixture-manual/).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+  mark('PASS 1280×800: a manual ! command streams output independently of the folded Agent process');
+
+  await checkExtensionDialogs(page, work, 1280);
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS 1280×800: ordinary dialogs and the long-lived card operate with the Agent process folded');
+
+  await composer.fill('/compact');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  const stopCompaction = page.getByRole('button', { name: 'Stop compaction', exact: true }).first();
+  await expect(stopCompaction).toBeVisible();
+  await expect.poll(() => completions.length).toBe(7);
+  await composer.fill('Follow up after this compaction');
+  await composer.press('Alt+Enter');
+  await expect(page.locator('fieldset').getByText('Follow up after this compaction', { exact: true })).toBeVisible();
+  await expect(page.locator('fieldset').getByText('Follow-up', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Recall to input' }).click();
+  await expect(composer).toHaveValue('Follow up after this compaction');
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
+  await stopCompaction.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Compaction cancelled' })).toBeVisible();
+  await expect(stopCompaction).toHaveCount(0);
+  mark('PASS 1280×800: queue and recall during actual SDK compaction, then cancel and restore the composer');
+
+  await composer.fill('/compact');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => completions.length).toBe(8);
+  completions[7].send({ role: 'assistant', content: 'Fixture summary of prior context.' });
+  completions[7].finish();
+  await expect(stopCompaction).toHaveCount(0);
+  await expect(page.locator('fieldset').getByText(/Compacted .*tokens/)).toBeVisible();
+  const summary = transcript.getByRole('button', { name: 'Conversation compacted' });
+  await summary.click();
+  await expect(transcript.getByText('Fixture summary of prior context.', { exact: true })).toBeVisible();
+  mark('PASS 1280×800: SDK compaction saves the summary and shows the independent transcript entry');
+
+  await composer.fill('Recover from an isolated tool failure');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => completions.length).toBe(9);
+  const failing = completions[8];
+  failing.send({ role: 'assistant', content: 'Checking a missing file.' });
+  failing.send({ tool_calls: [{ index: 0, id: 'call_missing', type: 'function', function: { name: 'read', arguments: '{"path":"missing.txt"}' } }] });
+  failing.finish('tool_calls');
+  await expect.poll(() => completions.length).toBe(10);
+  assert.match(JSON.stringify(completions[9].messages), /ENOENT|not found|no such file/i);
+  completions[9].send({ role: 'assistant', content: 'The tool failed, so I continued without the file.' });
+  completions[9].finish();
+  await expect(transcript.getByText('The tool failed, so I continued without the file.', { exact: true })).toBeVisible();
+  await expect(group.last()).toHaveAttribute('aria-expanded', 'false');
+  await group.last().click();
+  await group.last().locator('..').getByRole('button', { name: /read.*missing\.txt/ }).click();
+  await expect(group.last().locator('..').getByText(/ENOENT|not found|no such file/i)).toBeVisible();
+  mark('PASS 1280×800: the failing tool retains its error while the same run proceeds to an answer');
+
   // Exercise a reconnect in a separate turn so its catch-up cannot affect the tool/fold proof.
   const sessionHref = await page.getByRole('link', { name: /Inspect the isolated sample/ }).getAttribute('href');
   const sessionId = new URL(sessionHref, base).searchParams.get('session');
@@ -375,8 +492,8 @@ await withAcceptanceCleanup(async () => {
   assert.ok(selected.ok());
   await composer.fill('Stream another response');
   await composer.press('Enter');
-  await expect.poll(() => completions.length).toBe(5);
-  const reconnectReply = completions[4];
+  await expect.poll(() => completions.length).toBe(11);
+  const reconnectReply = completions[10];
   const liveRow = group.last();
   const liveRate = liveRow.getByText(/\d+\.\d t\/s/);
   const liveCount = liveRow.getByTitle('Estimated token count while streaming');
@@ -529,8 +646,20 @@ await withAcceptanceCleanup(async () => {
     await expect(explanation).toHaveAttribute('aria-expanded', 'false');
     await expect(explanation.getByText('Partial explanation before the tool', { exact: true })).toBeVisible();
     await expect(history.getByText(notice, { exact: typeof notice === 'string' })).toBeVisible();
+    await expect(history.getByRole('button', { name: 'Compact context', exact: true })).toHaveCount(id === 'length' ? 1 : 0);
   }
-  mark('PASS 375×812 dark: tap disclosure, one image answer, plain text, no visible process, tool-only, attachment-only, error, stop and truncation');
+  const partialLength = await openHistory('partial-length');
+  await expect(partialLength.getByText('A partial answer at the output limit.', { exact: true })).toBeVisible();
+  await expect(partialLength.getByRole('button', { name: 'Compact context', exact: true })).toHaveCount(0);
+  mark('PASS 375×812 dark: disclosure and history regressions, error, stop, truncation with partial content, and conditional recovery');
+  await openHistory('image');
+  const mobileComposer = page.locator('textarea.chat-input-textarea');
+  await mobileComposer.fill('/e2e-dialog select');
+  await page.getByRole('button', { name: 'Send', exact: true }).tap();
+  await page.getByRole('dialog', { name: 'E2E select' }).getByText('Option 1', { exact: true }).tap();
+  await expect(page.getByText('E2E select result: Option 1', { exact: true })).toBeVisible();
+  await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS 375×812: a touch selection settles while the process group stays folded');
 }, async () => {
   if (page && !page.isClosed()) await page.screenshot({ path: join(work, 'last.png'), timeout: 5000 }).catch(() => {});
   const cleanup = await Promise.allSettled([closeBrowserAndStopOwnedTree(browser, server, log, { quietPeriod: 3000 }), closeHttp(modelServer)]);
