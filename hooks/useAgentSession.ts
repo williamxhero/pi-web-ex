@@ -151,6 +151,7 @@ function normalizeQueuedMessages(q?: { steering?: string[]; followUp?: string[] 
 }
 
 export type AgentPhase =
+  | { kind: "sending_prompt" }
   | { kind: "waiting_model" }
   | { kind: "running_command" }
   | { kind: "running_tools"; tools: { id: string; name: string; progress?: string }[] }
@@ -541,7 +542,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
     if (unconfirmedSendRef.current?.runId === promptRunIdRef.current) unconfirmedSendRef.current = null;
-  }, []);
+    if (agentPhaseRef.current?.kind === "sending_prompt") setAgentPhase({ kind: "waiting_model" });
+  }, [agentPhaseRef, setAgentPhase]);
   const draftKeyAliasesRef = useRef(new Map<string, string>());
   const sessionHookMountedRef = useRef(true);
   // Set once loadSession exists below: a model switch reloads the session.
@@ -2319,7 +2321,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     promptRunIdRef.current = promptRunId;
     agentRunningRef.current = true;
     setAgentRunning(true);
-    setAgentPhase(isSlashCommandPrompt ? { kind: "running_command" } : { kind: "waiting_model" });
+    setAgentPhase(isSlashCommandPrompt ? { kind: "running_command" } : { kind: "sending_prompt" });
     dispatch({ type: "start" });
     onPromptSent?.();
 
@@ -2372,6 +2374,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const ack = await sendAgentCommand<{ queued?: boolean }>(sentSessionId, {
         type: "prompt", message, ...(piImages?.length ? { images: piImages } : {}),
       });
+      if (promptRunIdRef.current === promptRunId) markPromptLanded();
       if (ack?.queued && !deliveredOptimisticBubbles.current.has(userMsg)) dropUnconfirmedBubble(sentSessionId, userMsg);
       if (isNew && endedSessionRef.current !== sentSessionId) promoteNewSession(1, message);
       if (!sessionHookMountedRef.current || endedSessionRef.current === sentSessionId) return;
@@ -2431,7 +2434,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (cancelPromptBeforePost.current === cancel) cancelPromptBeforePost.current = null;
     }
-  }, [editEntryId, cancelLiveHistorySync, updateLiveBranchMismatch, cancelEventStreamGrace, entryIdsRef, messagesRef, setMessages, setAgentPhase, dispatch, onPromptSent, isNew, newSessionCwd, session?.id, addNotice, translate, restoreSubmission, composerDraftKey, setEdit, dropUnconfirmedBubble, restoreSendDraft, settleUiStage, promoteNewSession, newSessionModel, ensureNewSession, setPendingModel, ensureEventsConnected, waitForPromptSettlement, closeEvents, releaseUnconfirmedSend, reconcileAgentState]);
+  }, [editEntryId, cancelLiveHistorySync, updateLiveBranchMismatch, cancelEventStreamGrace, entryIdsRef, messagesRef, setMessages, setAgentPhase, dispatch, onPromptSent, isNew, newSessionCwd, session?.id, addNotice, translate, restoreSubmission, composerDraftKey, setEdit, dropUnconfirmedBubble, restoreSendDraft, settleUiStage, promoteNewSession, newSessionModel, ensureNewSession, setPendingModel, ensureEventsConnected, waitForPromptSettlement, closeEvents, releaseUnconfirmedSend, reconcileAgentState, markPromptLanded]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (bashRunningRef.current) return;
@@ -3149,7 +3152,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // A live suffix has not been checked by a disk read. Reopen it with
           // the live wrapper's history rather than validating the old disk token.
           revision: null, diskRevision: undefined,
-          liveTailPhase: lastPhase === "running_tools" ? null : lastPhase ?? restoredPhaseRef.current,
+          liveTailPhase: lastPhase === "running_tools" || lastPhase === "sending_prompt" ? null : lastPhase ?? restoredPhaseRef.current,
           historyView: presentationRef.current.explicitLeaf ? "branch" : presentationRef.current.paged ? "paged" : undefined,
           leafId: activeLeafIdRef.current, entryIds: prefix,
           messages: sameEnd ? [...base.messages.slice(0, prefix.length), ...displayed.slice(ids.length)] : displayed,

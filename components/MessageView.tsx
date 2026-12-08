@@ -213,6 +213,11 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
+  /** The group header describes this block while its detail is shown in place. */
+  currentProcessBlock?: AssistantContentBlock;
+  /** Visible blocks may be split across the group and the live answer. Estimate from the whole reply. */
+  streamContent?: AssistantContentBlock[];
+  hideAssistantHeader?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
@@ -312,12 +317,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -336,6 +341,9 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
 }, (prev, next) => {
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
+    && prev.currentProcessBlock === next.currentProcessBlock
+    && prev.streamContent === next.streamContent
+    && prev.hideAssistantHeader === next.hideAssistantHeader
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
     && prev.modelNames === next.modelNames
@@ -644,6 +652,9 @@ export function AssistantMessageHeader({ modelName, estimatedTokens = 0, tps = n
 function AssistantMessageView({
   message,
   isStreaming,
+  currentProcessBlock,
+  streamContent,
+  hideAssistantHeader,
   toolResults,
   toolClocks,
   modelNames,
@@ -663,6 +674,9 @@ function AssistantMessageView({
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
+  currentProcessBlock?: AssistantContentBlock;
+  streamContent?: AssistantContentBlock[];
+  hideAssistantHeader?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   toolClocks?: ToolClocks;
   modelNames?: Record<string, string>;
@@ -701,13 +715,13 @@ function AssistantMessageView({
   blockItemsRef.current = blockItems;
   const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
   const estimatedTokens = useMemo(() => {
-    if (!isStreaming) {
+    if (!isStreaming || hideAssistantHeader) {
       tokenEstimateCacheRef.current = new Map();
       return 0;
     }
     const nextCache = new Map<number, TokenEstimateCacheEntry>();
     let total = 0;
-    for (const { block, originalIndex } of blockItems) {
+    for (const [originalIndex, block] of (streamContent ?? message.content).entries()) {
       const text = getTokenEstimateText(block);
       if (text === null) continue;
       const tokens = estimateUpdatedTokens(tokenEstimateCacheRef.current.get(originalIndex), text);
@@ -716,7 +730,7 @@ function AssistantMessageView({
     }
     tokenEstimateCacheRef.current = nextCache;
     return total;
-  }, [blockItems, isStreaming]);
+  }, [streamContent, message.content, isStreaming, hideAssistantHeader]);
   const estimatedTokensRef = useRef(estimatedTokens);
   estimatedTokensRef.current = estimatedTokens;
 
@@ -833,17 +847,17 @@ function AssistantMessageView({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <AssistantMessageHeader
+      {!hideAssistantHeader && <AssistantMessageHeader
         modelName={message.provider ? getModelDisplayName(message.provider, message.model, modelNames) : undefined}
         estimatedTokens={isStreaming ? Math.round(estimatedTokens) : 0}
         tps={isStreaming ? tps : null}
-      />
+      />}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -968,20 +982,32 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} currentProcess={currentProcess} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} currentProcess={currentProcess} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
-  return null;
+  const src = imageSrc(block);
+  if (!src) return null;
+  return <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
+}
+
+function AssistantImage({ src }: { src: string }) {
+  const { t } = useI18n();
+  return (
+    <ImagePreview src={src} style={{ maxWidth: "100%" }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={t("chat.responseImage")} loading="lazy" style={{ display: "block", maxWidth: "100%", maxHeight: 520, borderRadius: 6, objectFit: "contain" }} />
+    </ImagePreview>
+  );
 }
 
 function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void }) {
@@ -1005,15 +1031,17 @@ function ThinkingText({ text: rawText }: { text: string }) {
   return pieces.map((piece, index) => <div key={index}>{piece.text}</div>);
 }
 
-export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, currentProcess, duration, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
+  currentProcess?: boolean;
   duration?: number;
   sessionId?: string;
   entryId?: string;
   blockIndex: number;
 }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(isThinkingExpandedByDefault);
+  const [userExpanded, setExpanded] = useState(isThinkingExpandedByDefault);
+  const expanded = currentProcess || userExpanded;
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1080,7 +1108,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
       fontSize: "calc(11px + var(--chat-font-size-offset, 0px))",
       lineHeight: 1.5,
     }}>
-      <button
+      {!currentProcess && <button
         type="button"
         aria-expanded={expanded}
         aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`}
@@ -1109,7 +1137,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
             {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
           </span>
         )}
-      </button>
+      </button>}
       {expanded && (
         <div
           style={{
@@ -1172,7 +1200,7 @@ function ToolClockTime({ clock }: { clock: ToolClock }) {
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; currentProcess?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
@@ -1186,9 +1214,10 @@ function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent,
     status: webCardStatus,
     ...(result ? { result: { content: result.content, details: result.details } } : {}),
   }), [block.toolCallId, block.toolName, block.input, webCardStatus, result]);
-  const [expanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
+  const [userExpanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
+  const expanded = currentProcess || userExpanded;
   const toggleExpanded = () => {
-    const next = !expanded;
+    const next = !userExpanded;
     setToolCallExpanded(block.toolCallId, next);
     setExpanded(next);
   };
@@ -1260,7 +1289,9 @@ function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent,
     >
       {/* ── Tool call header ── */}
       <div style={{ display: "flex", alignItems: "stretch", minWidth: 0 }}>
-        <button
+        {!currentProcess && <button
+          type="button"
+          aria-expanded={expanded}
           onClick={toggleExpanded}
           style={{
             display: "flex",
@@ -1307,7 +1338,7 @@ function ToolCallBlock({ block, result, notRun, duration, clock, onOpenSubagent,
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
             <polyline points="2 3.5 5 6.5 8 3.5" />
           </svg>
-        </button>
+        </button>}
         {subagent && onOpenSubagent && (
           <button
             type="button"
