@@ -214,6 +214,7 @@ interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
   /** The group header describes this block while its detail is shown in place. */
+  inProcess?: boolean;
   currentProcessBlock?: AssistantContentBlock;
   /** Visible blocks may be split across the group and the live answer. Estimate from the whole reply. */
   streamContent?: AssistantContentBlock[];
@@ -317,12 +318,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -332,7 +333,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, cur
     if ((message as CustomMessage).customType === "compaction") {
       return <CompactionMessageView message={message as CustomMessage} />;
     }
-    return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
+    return <CustomMessageView message={message as CustomMessage} inProcess={inProcess} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
@@ -341,6 +342,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, cur
 }, (prev, next) => {
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
+    && prev.inProcess === next.inProcess
     && prev.currentProcessBlock === next.currentProcessBlock
     && prev.streamContent === next.streamContent
     && prev.hideAssistantHeader === next.hideAssistantHeader
@@ -652,6 +654,7 @@ export function AssistantMessageHeader({ modelName, estimatedTokens = 0, tps = n
 function AssistantMessageView({
   message,
   isStreaming,
+  inProcess,
   currentProcessBlock,
   streamContent,
   hideAssistantHeader,
@@ -674,6 +677,7 @@ function AssistantMessageView({
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
+  inProcess?: boolean;
   currentProcessBlock?: AssistantContentBlock;
   streamContent?: AssistantContentBlock[];
   hideAssistantHeader?: boolean;
@@ -843,7 +847,7 @@ function AssistantMessageView({
     <div
       data-message-role="assistant"
       data-entry-id={entryId}
-      style={{ marginBottom: 16 }}
+      style={{ marginBottom: inProcess ? 4 : 16 }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -853,11 +857,11 @@ function AssistantMessageView({
         tps={isStreaming ? tps : null}
       />}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: inProcess ? 2 : 8 }}>
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} inProcess={inProcess} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -982,22 +986,49 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, inProcess, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+  const { t } = useI18n();
   if (block.type === "text") {
-    return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
+    const text = <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
+    return inProcess && !currentProcess
+      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} reveal={searchTarget}>{text}</ProcessStep>
+      : text;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} currentProcess={currentProcess} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} currentProcess={currentProcess} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} inProcess={inProcess} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
   const src = imageSrc(block);
   if (!src) return null;
-  return <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
+  const image = <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
+  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} reveal={searchTarget}>{image}</ProcessStep> : image;
+}
+
+function ProcessStep({ label, preview, reveal, children }: { label: string; preview?: string; reveal?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const expanded = reveal || open;
+  useEffect(() => {
+    if (reveal) setOpen(true);
+  }, [reveal]);
+  return (
+    <div className="process-step">
+      <button className="process-step-toggle" type="button" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
+        <span>{label}</span>
+        {preview && <span className="process-step-preview">{preview}</span>}
+        <ProcessStepChevron expanded={expanded} />
+      </button>
+      {expanded && <div className="process-step-body">{children}</div>}
+    </div>
+  );
+}
+
+function ProcessStepChevron({ expanded }: { expanded: boolean }) {
+  return <svg className="process-step-chevron" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ rotate: expanded ? "180deg" : undefined }}><path d="m2 3.5 3 3 3-3" /></svg>;
 }
 
 function AssistantImage({ src }: { src: string }) {
@@ -1031,17 +1062,22 @@ function ThinkingText({ text: rawText }: { text: string }) {
   return pieces.map((piece, index) => <div key={index}>{piece.text}</div>);
 }
 
-export function ThinkingBlock({ block, currentProcess, duration, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, inProcess, currentProcess, reveal, duration, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
+  inProcess?: boolean;
   currentProcess?: boolean;
+  reveal?: boolean;
   duration?: number;
   sessionId?: string;
   entryId?: string;
   blockIndex: number;
 }) {
   const { t } = useI18n();
-  const [userExpanded, setExpanded] = useState(isThinkingExpandedByDefault);
-  const expanded = currentProcess || userExpanded;
+  const [userExpanded, setExpanded] = useState(() => !inProcess && isThinkingExpandedByDefault());
+  const expanded = currentProcess || reveal || userExpanded;
+  useEffect(() => {
+    if (reveal) setExpanded(true);
+  }, [reveal]);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1059,12 +1095,13 @@ export function ThinkingBlock({ block, currentProcess, duration, sessionId, entr
   tRef.current = t;
   const preview = getThinkingPreview(block.thinking);
 
-  // Keep already-mounted blocks in sync when the preference changes.
+  // Apply the transcript preference to thinking displayed outside Process details.
   useEffect(() => {
+    if (inProcess) return;
     const onChange = () => setExpanded(isThinkingExpandedByDefault());
     window.addEventListener(THINKING_EXPANDED_EVENT, onChange);
     return () => window.removeEventListener(THINKING_EXPANDED_EVENT, onChange);
-  }, []);
+  }, [inProcess]);
 
   // Load deferred history content whenever the block is expanded.
   // loadThinkingContent() memoizes in-flight promises and drops failed ones
@@ -1096,6 +1133,22 @@ export function ThinkingBlock({ block, currentProcess, duration, sessionId, entr
       cancelled = true;
     };
   }, [expanded, block.deferred, content, sessionId, entryId, blockIndex]);
+
+  if (inProcess && !currentProcess) {
+    return (
+      <div className="process-step">
+        <button type="button" className="process-step-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span>{t("i18n.thinking")}</span>
+          {preview && <span className="process-step-preview">{preview}</span>}
+          {duration !== undefined && <span className="process-step-metric">{duration}s</span>}
+          <ProcessStepChevron expanded={expanded} />
+        </button>
+        {expanded && <div className="process-step-body process-step-thinking" data-search-target={reveal || undefined}>
+          {loading ? t("i18n.loadingThinking") : error ?? <ThinkingText text={(block.deferred ? content : block.thinking) ?? ""} />}
+        </div>}
+      </div>
+    );
+  }
 
   return (
     <div style={{
@@ -1200,13 +1253,14 @@ function ToolClockTime({ clock }: { clock: ToolClock }) {
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; currentProcess?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, inProcess, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
   const [webCardFailed, setWebCardFailed] = useState(false);
   const onWebCardFailed = useCallback(() => setWebCardFailed(true), []);
-  const webCardStatus: WebCardTool["status"] = result ? (result.isError ? "error" : "done") : notRun ? "error" : "running";
+  const isRunning = clock !== undefined && "startedAt" in clock;
+  const webCardStatus: WebCardTool["status"] = isRunning ? "running" : result ? (result.isError ? "error" : "done") : notRun ? "error" : "running";
   const webCardTool = useMemo<WebCardTool>(() => ({
     toolCallId: block.toolCallId,
     name: block.toolName,
@@ -1215,9 +1269,12 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
     ...(result ? { result: { content: result.content, details: result.details } } : {}),
   }), [block.toolCallId, block.toolName, block.input, webCardStatus, result]);
   const [userExpanded, setExpanded] = useState(() => isToolCallExpanded(block.toolCallId));
-  const expanded = currentProcess || userExpanded;
+  const expanded = currentProcess || reveal || userExpanded;
+  useEffect(() => {
+    if (reveal) setExpanded(true);
+  }, [reveal]);
   const toggleExpanded = () => {
-    const next = !userExpanded;
+    const next = !expanded;
     setToolCallExpanded(block.toolCallId, next);
     setExpanded(next);
   };
@@ -1276,10 +1333,13 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
   const imageUnsupportedBy = readImageUnsupportedModel(block.toolName, result?.details);
   const codemodeCallCount = codemode ? codemode.calls.length + codemode.omitted : 0;
   const showWebCard = webCard !== null && !webCardFailed && !isStreamingInput;
+  const inputPreview = patchLabel ?? (codemode ? codemodeScriptPreview(codemode.code) : toolInputPreview(block.input, resultPatchPath, block.toolName));
 
   return (
     <div
-      style={{
+      className={inProcess && !currentProcess ? "process-step" : undefined}
+      data-search-target={reveal || undefined}
+      style={inProcess && !currentProcess ? undefined : {
         borderRadius: 7,
         overflow: "hidden",
         fontSize: 12,
@@ -1293,7 +1353,8 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
           type="button"
           aria-expanded={expanded}
           onClick={toggleExpanded}
-          style={{
+          className={inProcess ? "process-step-toggle" : undefined}
+          style={inProcess ? undefined : {
             display: "flex",
             alignItems: "center",
             gap: 7,
@@ -1310,7 +1371,8 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
         >
           <span
             title={mcpLabel ? block.toolName : undefined}
-            style={{ color: isError ? "var(--danger)" : "var(--success)", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}
+            className={inProcess ? "process-step-tool-name" : undefined}
+            style={inProcess ? undefined : { color: isError ? "var(--danger)" : "var(--success)", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}
           >
             {mcpLabel ? (
               <>
@@ -1319,11 +1381,12 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
               </>
             ) : block.toolName}
           </span>
-          <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
-            {isStreamingInput
-              ? t("chat.generatingToolInput")
-              : (patchLabel ?? (codemode ? codemodeScriptPreview(codemode.code) : toolInputPreview(block.input, resultPatchPath, block.toolName)))}
+          <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+            {isStreamingInput ? t("chat.generatingToolInput") : inputPreview}
           </span>
+          {inProcess && (isError || notRun) ? <span className="process-step-failed">{t(notRun && !result ? "chat.processToolNotRun" : "chat.processToolFailed")}</span> : null}
+          {inProcess && isRunning && <span className="process-step-metric">{t("chat.processToolRunning")}</span>}
+          {inProcess && !isRunning && !isError && result && <span className="process-step-metric">{t("chat.processToolDone")}</span>}
           {codemodeCallCount > 0 && (
             <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
               {codemodeCallCount === 1 ? t("codemode.callCountOne") : t("codemode.callCount", { count: codemodeCallCount })}
@@ -1335,21 +1398,9 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
             // Keyed by the start: a reconnect's replayed start gives a new one, and a stale tick would count from it.
             <ToolClockTime key={"startedAt" in clock ? clock.startedAt : "ended"} clock={clock} />
           )}
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
-            <polyline points="2 3.5 5 6.5 8 3.5" />
-          </svg>
+          <ProcessStepChevron expanded={expanded} />
         </button>}
-        {subagent && onOpenSubagent && (
-          <button
-            type="button"
-            onClick={() => onOpenSubagent(subagent.sessionId, subagent.description || subagent.profile)}
-            title={t("subagent.openTab")}
-            aria-label={t("subagent.openTab")}
-            style={{ width: 32, display: "grid", placeItems: "center", border: "none", borderLeft: "1px solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" /></svg>
-          </button>
-        )}
+        {subagent && onOpenSubagent && <OpenSubagentButton subagent={subagent} onOpenSubagent={onOpenSubagent} />}
       </div>
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
@@ -1406,7 +1457,7 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
       )}
 
       {/* ── Result images — always visible, independent of the collapsed details ── */}
-      {resultImages.length > 0 && <ResultImages images={resultImages} isError={isError} />}
+      {(!inProcess || expanded) && resultImages.length > 0 && <ResultImages images={resultImages} isError={isError} />}
 
       {/* ── The model saw a placeholder for the image above: shown collapsed too, as pi's TUI does ── */}
       {imageUnsupportedBy && (
@@ -1468,6 +1519,21 @@ function ToolCallBlock({ block, currentProcess, result, notRun, duration, clock,
 
 interface ResultDiff {
   text: string;
+}
+
+function OpenSubagentButton({ subagent, onOpenSubagent }: { subagent: SubagentToolDetails; onOpenSubagent: (id: string, label: string) => void }) {
+  const { t } = useI18n();
+  return (
+    <button
+      className="process-step-subagent"
+      type="button"
+      onClick={() => onOpenSubagent(subagent.sessionId, subagent.description || subagent.profile)}
+      title={t("subagent.openTab")}
+      aria-label={t("subagent.openTab")}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" /></svg>
+    </button>
+  );
 }
 
 function PairedDiffResult({ diff }: {
@@ -2044,10 +2110,12 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void }) {
+function CustomMessageView({ message, inProcess, cwd, onOpenFile, onOpenSubagent }: { message: CustomMessage; inProcess?: boolean; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void }) {
   const { t } = useI18n();
   // Match pi's TUI default for extension messages, with a collapsed preview for Pi Web completions.
-  const [contentExpanded, setContentExpanded] = useState(message.customType !== "pi-web:subagent-notification");
+  const isSubagentNotification = message.customType === "pi-web:subagent-notification";
+  const [contentExpanded, setContentExpanded] = useState(!inProcess && !isSubagentNotification);
+  const subagent = isSubagentNotification && isSubagentToolDetails(message.details) ? message.details : null;
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const text = getMessageText(message.content);
@@ -2081,19 +2149,20 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
             display: "flex",
             alignItems: "center",
             gap: 8,
-            padding: "7px 10px",
+            padding: inProcess ? undefined : "7px 10px",
             borderBottom: contentExpanded ? "1px solid var(--border)" : "none",
-            background: "var(--bg-panel)",
+            background: inProcess ? undefined : "var(--bg-panel)",
             color: "var(--text-muted)",
             fontSize: 12,
           }}
         >
           <button
             type="button"
+            className={inProcess ? "process-step-toggle" : undefined}
             onClick={() => setContentExpanded((v) => !v)}
             aria-expanded={contentExpanded}
             title={contentExpanded ? t("i18n.collapse") : t("i18n.expand")}
-            style={{
+            style={inProcess ? undefined : {
               display: "flex",
               alignItems: "center",
               gap: 8,
@@ -2108,11 +2177,11 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
               textAlign: "left",
             }}
           >
-            <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650, flexShrink: 0 }}>
+            <span className={inProcess ? "process-step-tool-name" : undefined} style={inProcess ? undefined : { color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650, flexShrink: 0 }}>
               {title}
             </span>
-            {!contentExpanded && text && (
-              <span style={{ color: "var(--text-dim)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+            {(inProcess || !contentExpanded) && text && (
+              <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                 {text.slice(0, 300).replace(/\s+/g, " ").trim()}
               </span>
             )}
@@ -2121,6 +2190,7 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
               <polyline points="2 3.5 5 6.5 8 3.5" />
             </svg>
           </button>
+          {subagent && onOpenSubagent && <OpenSubagentButton subagent={subagent} onOpenSubagent={onOpenSubagent} />}
         </div>
 
         {contentExpanded && (

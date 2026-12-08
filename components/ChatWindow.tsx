@@ -1161,7 +1161,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 if (idx === lastUserIdx) { (lastUserMsgRef as { current: HTMLDivElement | null }).current = el; }
               };
 
-              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; recoverTruncation?: boolean; turnDurationMs?: number; withNotices?: boolean } = {}): ReactNode => {
+              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; recoverTruncation?: boolean; turnDurationMs?: number; withNotices?: boolean; inProcess?: boolean } = {}): ReactNode => {
                 const msg = options.messageOverride ?? messages[idx];
                 if (msg.role === "custom" && msg.customType === SIDE_BOUNDARY_MESSAGE_TYPE) return <SideChatDivider key="side-chat-divider" />;
                 if (isHiddenCustomMessage(msg)) return null;
@@ -1194,6 +1194,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     message={msg}
                     toolResults={toolResultsMap}
                     toolClocks={toolClocks}
+                    inProcess={options.inProcess}
                     modelNames={modelNames}
                     cwd={messageCwd}
                     onOpenFile={onOpenFile}
@@ -1283,7 +1284,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     if (isHiddenCustomMessage(processMessage)) continue;
                     revealProcess ||= Boolean(pendingSearchScroll && pendingSearchScroll.entryId === entryIds[processIdx]);
                     processMessageCount += 1;
-                    processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process" }));
+                    processViews.push(renderMessage(processIdx, { attachRef: false, keyPrefix: "process", inProcess: true }));
                     continue;
                   }
                   if (processMessage.role !== "assistant") {
@@ -1306,6 +1307,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   processViews.push(renderMessage(processIdx, {
                     attachRef: false,
                     keyPrefix: "process",
+                    inProcess: true,
                     messageOverride: message,
                     showTimestamp: false,
                     withNotices,
@@ -1556,6 +1558,7 @@ function SideChatDivider() {
 function LiveProcessActivity({ store, phase, t }: { store: StreamingStore; phase: AgentPhase; t: Translate }) {
   const message = useStreamingSelector(store, selectStreamingMessage);
   const latest = message?.content.at(-1);
+  if (phase?.kind === "running_tools") return phaseLabel(phase, t, false, 0, true);
   if (latest?.type === "toolCall") return t("chat.preparingTool", { name: latest.toolName });
   if (latest?.type === "thinking" && latest.thinking.trim()) return t("chat.thinking");
   if (latest?.type === "image" || (latest?.type === "text" && latest.text.trim())) return t("chat.replying");
@@ -1582,7 +1585,7 @@ const StreamingReply = memo(function StreamingReply({ store, part, onCommit, too
   if (inProcess && content.length === 0) return null;
   return <MessageView key={streamRateKey(message)} message={{ ...message, content }} toolResults={toolResults} isStreaming
     currentProcessBlock={inProcess ? message.content.at(-1) : undefined}
-    hideAssistantHeader={inProcess} streamContent={inProcess ? undefined : message.content}
+    inProcess={inProcess} hideAssistantHeader={inProcess} streamContent={inProcess ? undefined : message.content}
     modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
 });
 

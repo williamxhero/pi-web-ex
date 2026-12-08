@@ -154,7 +154,7 @@ export type AgentPhase =
   | { kind: "sending_prompt" }
   | { kind: "waiting_model" }
   | { kind: "running_command" }
-  | { kind: "running_tools"; tools: { id: string; name: string; progress?: string }[] }
+  | { kind: "running_tools"; tools: { id: string; name: string; progress?: string }[]; finished?: number }
   | null;
 
 export interface CompactResultInfo {
@@ -2130,7 +2130,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setAgentPhase((prev) => {
           const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
           if (!tools.some((t) => t.id === id)) tools.push({ id, name });
-          return { kind: "running_tools", tools };
+          return { kind: "running_tools", tools, finished: prev?.kind === "running_tools" ? prev.finished : undefined };
         });
         break;
       }
@@ -2140,8 +2140,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const name = event.toolName;
         const partialResult = event.partialResult as Partial<ToolResultMessage> | undefined;
         const content = partialResult?.content;
-        // Live output for shells; for codemode, the calls its script has made so far.
-        if ((name === "bash" || name === "powershell" || name === CODEMODE_TOOL_NAME) && Array.isArray(content)) {
+        // The transcript pairs live output with the call that emitted it.
+        if (Array.isArray(content)) {
           setActiveToolResults((prev) => {
             const next = new Map(prev);
             next.set(id, {
@@ -2169,6 +2169,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return {
             kind: "running_tools",
             tools: [...tools.filter((tool) => tool.id !== id), updated],
+            finished: prev?.kind === "running_tools" ? prev.finished : undefined,
           };
         });
         break;
@@ -2190,8 +2191,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setAgentPhase((prev) => {
           if (prev?.kind !== "running_tools") return prev;
           const tools = prev.tools.filter((t) => t.id !== id);
+          if (tools.length === prev.tools.length) return prev;
           if (tools.length === 0) return { kind: "waiting_model" };
-          return { kind: "running_tools", tools };
+          return { kind: "running_tools", tools, finished: (prev.finished ?? 0) + 1 };
         });
         break;
       }
