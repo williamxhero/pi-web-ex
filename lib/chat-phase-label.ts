@@ -24,18 +24,19 @@ export function runStatePhase(prev: AgentPhase, isStreaming: boolean): AgentPhas
  * phase in the meantime reads as a hang. Compaction is what the user needs to know.
  * While compacting, messages queued for after it count beside it (`chat.compactingQueued`).
  */
-export function phaseLabel(phase: AgentPhase, t: Translate, isCompacting?: boolean, queuedCount = 0): string | null {
+export function phaseLabel(phase: AgentPhase, t: Translate, isCompacting?: boolean, queuedCount = 0, summarizeParallel = false): string | null {
   if (isCompacting) return queuedCount > 0 ? t("chat.compactingQueued", { count: queuedCount }) : t("chat.compacting");
   if (phase?.kind === "running_tools") {
-    const latest = phase.tools[phase.tools.length - 1];
-    if (latest?.progress) {
-      return `${t("chat.runningNamedTool", { name: latest.name })} ${latest.progress}`;
-    }
+    const latest = phase.tools.at(-1);
     const names = phase.tools.map((tool) => tool.name);
-    if (names.length === 0) return t("chat.runningTool");
-    if (names.length === 1) return t("chat.runningNamedTool", { name: names[0] });
-    if (names.length <= 3) return t("chat.runningTools", { names: names.join(", ") });
-    return t("chat.runningToolsMore", { names: names.slice(0, 2).join(", "), count: names.length - 2 });
+    let activity: string;
+    if (latest?.progress && (!summarizeParallel || names.length === 1)) activity = `${t("chat.runningNamedTool", { name: latest.name })} ${latest.progress}`;
+    else if (names.length === 0) activity = t("chat.runningTool");
+    else if (names.length === 1) activity = t("chat.runningNamedTool", { name: names[0] });
+    else if (names.length <= 3) activity = t("chat.runningTools", { names: names.join(", ") });
+    else activity = t("chat.runningToolsMore", { names: names.slice(0, 2).join(", "), count: names.length - 2 });
+    const finished = phase.finished ?? 0;
+    return summarizeParallel && finished > 0 ? `${activity} ${t("chat.processToolsFinished", { finished, total: finished + names.length })}` : activity;
   }
   if (phase?.kind === "sending_prompt") return t("chat.sendingPrompt");
   if (phase?.kind === "waiting_model") return t("chat.waitingModel");

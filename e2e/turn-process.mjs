@@ -50,11 +50,11 @@ const modelServer = createServer(async (req, res) => {
     finish(reason = 'stop') { this.send({}, reason); res.end('data: [DONE]\n\n'); },
   });
 });
-let server, browser, page;
+let server, browser, page, nextPort, providerPort;
 await withAcceptanceCleanup(async () => {
   const installed = async (name) => JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'))).version;
   mark(`head=${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim()} next=${await installed('next')} sdk=${await installed('@earendil-works/pi-coding-agent')}`);
-  const providerPort = await listen(modelServer);
+  providerPort = await listen(modelServer);
   await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true } }));
   await writeFile(join(agent, 'models.json'), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
@@ -64,6 +64,27 @@ await withAcceptanceCleanup(async () => {
     ],
   } } }));
   await writeFile(join(project, 'sample.txt'), 'Read result from the isolated project');
+  const extensions = join(agent, 'extensions');
+  await mkdir(extensions);
+  await writeFile(join(extensions, 'process-fixture.js'), `
+    import { existsSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { setTimeout } from 'node:timers/promises';
+    export default function (pi) {
+      pi.registerTool({
+        name: 'fixture_step', label: 'Fixture step', description: 'Run a gated tool step',
+        parameters: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
+        async execute(_id, { label }, signal, update, ctx) {
+          update?.({ content: [{ type: 'text', text: 'Progress from ' + label }], details: {} });
+          while (!existsSync(join(ctx.cwd, label + '.release'))) await setTimeout(30, undefined, { signal });
+          if (label === 'first') return {
+            content: [{ type: 'text', text: 'Partial output from first\\nFailure from first' }], details: {}, isError: true,
+          };
+          return { content: [{ type: 'text', text: 'Result from ' + label }], details: {} };
+        },
+      });
+    }
+  `);
   const sessionDir = join(agent, 'sessions', 'fixture');
   await mkdir(sessionDir, { recursive: true });
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2MsAAAAASUVORK5CYII=';
@@ -83,6 +104,25 @@ await withAcceptanceCleanup(async () => {
       { model: 'final', content: [text('Metrics answer')], usage: usage(17, 29, 530, 97, 0.0123), durationMs: 7000 },
     ]],
     ['plain', 'Plain question', [{ content: [text('Plain answer')] }]],
+    ['steps', 'Step history question', [
+      { content: [
+        { type: 'thinking', thinking: 'Long reasoning ' + 'reason '.repeat(50) },
+        text('先检查收到的参数。'.repeat(30) + '\n\n[Independent link](https://example.com/)'),
+        tool,
+        { ...tool, id: 'history-failed', name: 'bash', arguments: { command: 'short' } },
+      ], stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: 'history-read', toolName: 'read', content: [image, text('Only the read output')], isError: false },
+      { content: [{ ...tool, id: 'history-diff', name: 'edit', arguments: { path: 'sample.txt' } }], stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: 'history-diff', toolName: 'edit', content: [text('Edited sample.txt')], details: { diff: '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-Before change\n+After change\n' }, isError: false },
+      { role: 'toolResult', toolCallId: 'history-failed', toolName: 'bash', content: [text('Partial output before failure\nFixture tool failed')], isError: true },
+      { role: 'custom', customType: 'fixture-notice', content: 'Notification between tools and answer', display: true },
+      { content: [text('Continued to the final answer')] },
+    ]],
+    ['child', 'Child question', [{ content: [text('Child reply')] }]],
+    ['notification', 'Parent question', [
+      { role: 'custom', customType: 'pi-web:subagent-notification', display: true, content: 'Child finished independently', details: { kind: 'pi-web-subagent', sessionId: 'turn-child', description: 'Child inspection', profile: 'worker' } },
+      { content: [text('Parent picked up the notification')] },
+    ]],
     ['image', 'Picture question', [{ content: [thinking, image] }]],
     ['tool', 'Tool question', [{ content: [tool], stopReason: 'toolUse' }]],
     ['attachment', [image], []],
@@ -97,20 +137,27 @@ await withAcceptanceCleanup(async () => {
     const user = { role: 'user', content: prompt, timestamp: Date.parse(timestamp) };
     const messages = [user, ...replies.map((reply) => ({ role: 'assistant', provider: 'fixture', model: 'process', timestamp: Date.parse(timestamp), stopReason: 'stop', ...reply }))];
     const entries = [{ type: 'session', version: 3, id: `turn-${id}`, cwd: project, timestamp },
-      ...messages.map((message, index) => ({ type: 'message', id: `e${index}`, parentId: index ? `e${index - 1}` : null, timestamp, message }))];
+      ...messages.map((message, index) => {
+        const link = { id: `e${index}`, parentId: index ? `e${index - 1}` : null, timestamp };
+        if (message.role === 'custom') {
+          const { customType, content, display, details } = message;
+          return { ...link, type: 'custom_message', customType, content, display, details };
+        }
+        return { ...link, type: 'message', message };
+      })];
     await writeFile(join(sessionDir, `2026-08-23T00-00-00-000Z_turn-${id}.jsonl`), entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
   }
   const probe = createServer();
-  const port = await listen(probe);
+  nextPort = await listen(probe);
   await closeHttp(probe);
-  const base = `http://127.0.0.1:${port}`;
+  const base = `http://127.0.0.1:${nextPort}`;
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
   const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
-  server = spawn(process.execPath, [join(root, 'node_modules/next/dist/bin/next'), 'dev', '-H', '127.0.0.1', '-p', String(port)], {
+  server = spawn(process.execPath, [join(root, 'node_modules/next/dist/bin/next'), 'dev', '-H', '127.0.0.1', '-p', String(nextPort)], {
     cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...inherited, USERPROFILE: home, HOME: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', PI_WEB_PASSWORD: '', NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `--require "${hide}"` },
   });
-  mark(`nextPid=${server.pid} nextPort=${port} providerPort=${providerPort}`);
+  mark(`serverPid=${server.pid} nextPort=${nextPort} providerPort=${providerPort}`);
   server.stdout.pipe(log, { end: false });
   server.stderr.pipe(log, { end: false });
   const readyBy = Date.now() + 90_000;
@@ -179,7 +226,8 @@ await withAcceptanceCleanup(async () => {
   await expect(rate).toBeVisible();
   await expect(transcript.getByTitle('Estimated token count while streaming')).toHaveCount(1);
   const desktopCount = await count.boundingBox();
-  first.send({ content: ` ${'宽'.repeat(125)} ${'long preview '.repeat(10)}` });
+  const previewSuffix = ` ${'宽'.repeat(125)} ${'long preview '.repeat(10)}`;
+  first.send({ content: previewSuffix });
   await expect(count).toHaveText(/^\d{3}$/);
   assert.deepEqual(await count.boundingBox(), desktopCount);
   assert.ok(await group.evaluate((button) => {
@@ -221,6 +269,14 @@ await withAcceptanceCleanup(async () => {
   await expect(group).toHaveAttribute('aria-expanded', 'true');
   const body = group.locator('..');
   await expect(body.getByText(/^I will read the sample\./)).toBeVisible();
+  const earlierProse = body.getByRole('button', { name: /I will read the sample\./ });
+  await expect(earlierProse).toHaveAttribute('aria-expanded', 'false');
+  await earlierProse.press('Enter');
+  await expect(earlierProse).toBeFocused();
+  await expect(earlierProse).toHaveAttribute('aria-expanded', 'true');
+  await expect(body.locator('.markdown-body').getByText(`I will read the sample.${previewSuffix.trimEnd()}`, { exact: true })).toBeVisible();
+  await earlierProse.press('Space');
+  await expect(earlierProse).toHaveAttribute('aria-expanded', 'false');
   await expect(body.getByText(/sample\.txt/)).toBeVisible();
   await expect(body.getByText('Generating parameters...')).toHaveCount(0);
   await expect(body.getByText('Read result from the isolated project')).toHaveCount(0);
@@ -268,6 +324,50 @@ await withAcceptanceCleanup(async () => {
   assert.match(await answerRow.innerText(), /\d{1,2}:\d{2}/);
   mark('PASS 1280×800 light: prompt and answer copy feedback, timestamps, and prompt New session control');
 
+  await composer.fill('Run two isolated tools');
+  await composer.press('Enter');
+  await expect.poll(() => completions.length).toBe(3);
+  const parallel = completions[2];
+  parallel.send({ role: 'assistant', tool_calls: [
+    { index: 0, id: 'call_first', type: 'function', function: { name: 'fixture_step', arguments: '{"label":"first"}' } },
+    { index: 1, id: 'call_second', type: 'function', function: { name: 'fixture_step', arguments: '{"label":"second"}' } },
+  ] });
+  parallel.finish('tool_calls');
+  const parallelGroup = group.last();
+  const parallelBody = parallelGroup.locator('..');
+  const firstCall = parallelBody.getByRole('button', { name: /fixture_step.*first.*Running/i });
+  const secondCall = parallelBody.getByRole('button', { name: /fixture_step.*second.*Running/i });
+  try {
+    await expect(firstCall).toBeVisible();
+    await expect(secondCall).toBeVisible();
+    await firstCall.click();
+    await expect(parallelBody.getByText('Progress from first', { exact: true })).toBeVisible();
+    await expect(parallelBody.getByText('Progress from second', { exact: true })).toHaveCount(0);
+    await writeFile(join(project, 'first.release'), '');
+    await expect(parallelBody.getByRole('button', { name: /fixture_step.*first.*Failed/i })).toBeVisible();
+    await expect(secondCall).toBeVisible();
+    await expect(parallelGroup).toContainText('1 of 2 tools finished');
+    await expect(parallelBody.getByText(/Partial output from first/)).toBeVisible();
+    await expect(parallelBody.getByText(/Failure from first/)).toBeVisible();
+    await expect.poll(() => completions.length).toBe(3);
+  } finally {
+    await writeFile(join(project, 'first.release'), '');
+    await writeFile(join(project, 'second.release'), '');
+  }
+  await expect.poll(() => completions.length).toBe(4);
+  completions[3].send({ role: 'assistant', content: 'Parallel experiment finished.' });
+  completions[3].finish();
+  await expect(page.getByText('Parallel experiment finished.', { exact: true })).toBeVisible();
+  await expect(parallelGroup).toHaveAttribute('aria-expanded', 'false');
+  await parallelGroup.click();
+  const completedSecond = parallelBody.getByRole('button', { name: /fixture_step.*second.*Complete/i });
+  await expect(completedSecond).toHaveAttribute('aria-expanded', 'false');
+  await completedSecond.click();
+  await expect(parallelBody.getByText('Result from second', { exact: true })).toBeVisible();
+  await completedSecond.click();
+  await parallelGroup.click();
+  mark('PASS 1280×800 light: two real tools run in parallel, show their own progress, and one failure preserves the other call and final answer');
+
   // Exercise a reconnect in a separate turn so its catch-up cannot affect the tool/fold proof.
   const sessionHref = await page.getByRole('link', { name: /Inspect the isolated sample/ }).getAttribute('href');
   const sessionId = new URL(sessionHref, base).searchParams.get('session');
@@ -275,8 +375,8 @@ await withAcceptanceCleanup(async () => {
   assert.ok(selected.ok());
   await composer.fill('Stream another response');
   await composer.press('Enter');
-  await expect.poll(() => completions.length).toBe(3);
-  const reconnectReply = completions[2];
+  await expect.poll(() => completions.length).toBe(5);
+  const reconnectReply = completions[4];
   const liveRow = group.last();
   const liveRate = liveRow.getByText(/\d+\.\d t\/s/);
   const liveCount = liveRow.getByTitle('Estimated token count while streaming');
@@ -348,6 +448,62 @@ await withAcceptanceCleanup(async () => {
   }
   await expect((await openHistory('attachment')).locator('img[src^="data:image/png"]').first()).toBeVisible();
   await expect(historyGroup).toHaveCount(0);
+  const steps = await openHistory('steps');
+  await historyGroup.tap();
+  const stepList = historyGroup.locator('..');
+  const english = stepList.getByRole('button', { name: /Long reasoning/ });
+  const chinese = stepList.getByRole('button', { name: /先检查收到的参数/ });
+  const read = stepList.getByRole('button', { name: /read.*sample\.txt/ });
+  const failed = stepList.getByRole('button', { name: /bash.*short.*failed/i });
+  for (const button of [english, chinese, read, failed]) {
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    const box = await button.boundingBox();
+    assert.ok(box && box.width <= 375 && box.height <= 38, JSON.stringify(box));
+  }
+  const notification = stepList.getByRole('button', { name: /Notification between tools and answer/ });
+  await expect(notification).toHaveAttribute('aria-expanded', 'false');
+  await notification.tap();
+  await expect(stepList.locator('.markdown-custom-message').getByText('Notification between tools and answer', { exact: true })).toBeVisible();
+  await notification.tap();
+  const toolImage = stepList.locator('img[src*="/tool-result-image?"]');
+  await expect(toolImage).toHaveCount(0);
+  await chinese.tap();
+  await expect(stepList.getByRole('link', { name: 'Independent link' })).toHaveAttribute('href', 'https://example.com/');
+  await chinese.tap();
+  await expect(chinese).toHaveAttribute('aria-expanded', 'false');
+  await read.tap();
+  await expect(stepList.getByText('Only the read output', { exact: true })).toBeVisible();
+  await expect(toolImage).toBeVisible();
+  await expect.poll(() => toolImage.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+  await read.tap();
+  const edit = stepList.getByRole('button', { name: /edit.*sample\.txt/ });
+  await edit.tap();
+  await expect(stepList.getByText('Before change', { exact: true })).toBeVisible();
+  await expect(stepList.getByText('After change', { exact: true })).toBeVisible();
+  await edit.tap();
+  await failed.tap();
+  await expect(stepList.getByText(/Partial output before failure/)).toBeVisible();
+  await expect(stepList.getByText('Only the read output', { exact: true })).toHaveCount(0);
+  await expect(steps.getByText('Continued to the final answer', { exact: true })).toBeVisible();
+  const layout = await steps.evaluate((rows) => {
+    const footer = document.querySelector('textarea.chat-input-textarea');
+    const answer = [...rows.querySelectorAll('[data-message-text]')].at(-1);
+    return { width: document.documentElement.scrollWidth, answerBottom: answer?.getBoundingClientRect().bottom, composerTop: footer?.getBoundingClientRect().top };
+  });
+  assert.ok(layout.width <= 375 && layout.answerBottom <= layout.composerTop, JSON.stringify(layout));
+  await failed.tap();
+  await expect(failed).toHaveAttribute('aria-expanded', 'false');
+  await page.screenshot({ path: join(work, 'mobile-steps.png') });
+  mark('PASS 375×812 dark: long English and Chinese previews, short tool row, separate result and failure disclosures, notification, image, link, and footer clearance');
+  const parentTranscript = await openHistory('notification');
+  const childNotification = parentTranscript.getByRole('button', { name: /Child finished independently/ });
+  await expect(childNotification).toHaveAttribute('aria-expanded', 'false');
+  const openChild = parentTranscript.getByRole('button', { name: 'View sub-agent work in side panel' });
+  await expect(openChild).toBeVisible();
+  await openChild.tap();
+  await expect(page.getByText('Child reply', { exact: true })).toBeVisible();
+  await expect(childNotification).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS 375×812 dark: child notification opens its sub-agent independently of disclosure');
   const pictureTranscript = await openHistory('image');
   await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
   const picture = pictureTranscript.getByRole('img', { name: 'Assistant response image' });
@@ -369,7 +525,9 @@ await withAcceptanceCleanup(async () => {
   for (const [id, notice] of [['error', /Fixture provider failed/], ['aborted', 'Stopped'], ['length', /output limit was reached/i]]) {
     const history = await openHistory(id);
     await expect(historyGroup).toHaveAttribute('aria-expanded', 'true');
-    await expect(historyGroup.locator('..').getByText('Partial explanation before the tool', { exact: true })).toBeVisible();
+    const explanation = historyGroup.locator('..').getByRole('button', { name: /Partial explanation before the tool/ });
+    await expect(explanation).toHaveAttribute('aria-expanded', 'false');
+    await expect(explanation.getByText('Partial explanation before the tool', { exact: true })).toBeVisible();
     await expect(history.getByText(notice, { exact: typeof notice === 'string' })).toBeVisible();
   }
   mark('PASS 375×812 dark: tap disclosure, one image answer, plain text, no visible process, tool-only, attachment-only, error, stop and truncation');
