@@ -420,20 +420,25 @@ test("a pending edit previews its edits as a diff until the result's diff replac
   assert.ok(!error.includes("const a = 2;"));
 });
 
-test("an edit in an aborted or failed message gets no preview: pi never runs it", (t) => {
+test("an edit in an aborted or failed message shows its arguments and no diff preview", () => {
+  const block = {
+    type: "toolCall",
+    toolCallId: "call-edit-unexecuted",
+    toolName: "edit",
+    input: { path: "src/a.ts", edits: [{ oldText: "const a = 1;", newText: "const a = 2;" }] },
+  };
+  const message = { role: "assistant", provider: "anthropic", model: "claude-test", content: [block] };
+  const options = { inProcess: true, searchBlock: block, toolResults: new Map() };
+  const diffMarkup = /background:var\(--diff-(?:added|removed)-bg\)/;
+  assert.match(renderMessage(message, options), diffMarkup, "the pending edit renders a diff preview");
+
   for (const stopReason of ["aborted", "error"]) {
-    const block = {
-      type: "toolCall",
-      toolCallId: `call-edit-${stopReason}`,
-      toolName: "edit",
-      input: { path: "src/a.ts", edits: [{ oldText: "const a = 1;", newText: "const a = 2;" }] },
-    };
-    setToolCallExpanded(block.toolCallId, true);
-    t.after(() => setToolCallExpanded(block.toolCallId, false));
-    const message = { role: "assistant", provider: "anthropic", model: "claude-test", content: [block], stopReason, errorMessage: "boom" };
-    const html = textOf(renderMessage(message, { toolResults: new Map() }));
-    assert.ok(!html.includes("const a = 2;"), stopReason);
-    assert.ok(!html.includes("const a = 1;"), stopReason);
+    const html = renderMessage({ ...message, stopReason, errorMessage: "boom" }, options);
+    assert.doesNotMatch(html, diffMarkup, stopReason);
+    const text = textOf(html);
+    assert.match(text, /Did not run/, stopReason);
+    assert.match(text, /"oldText": "const a = 1;"/, stopReason);
+    assert.match(text, /"newText": "const a = 2;"/, stopReason);
   }
 });
 

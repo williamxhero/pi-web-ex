@@ -70,7 +70,10 @@ await withAcceptanceCleanup(async () => {
   }).trim();
   mark(`head=${head} next=${await installed('next')} sdk=${await installed('@earendil-works/pi-coding-agent')}`);
   providerPort = await listen(modelServer);
-  await writeFile(join(agent, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true }, compaction: { keepRecentTokens: 12 } }));
+  await writeFile(join(agent, 'settings.json'), JSON.stringify({
+    defaultProvider: 'fixture', defaultModel: 'process', notices: { cacheMisses: true },
+    compaction: { keepRecentTokens: 12 }, retry: { enabled: true, maxRetries: 1, baseDelayMs: 2500 },
+  }));
   await writeFile(join(agent, 'models.json'), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
     models: [
@@ -110,6 +113,15 @@ await withAcceptanceCleanup(async () => {
   await writeFile(join(extensions, 'e2e-web/card.js'), cardModuleSource);
   await writeFile(join(extensions, 'process-operation.ts'), `import { setTimeout as delay } from 'node:timers/promises';
   export default function (pi) {
+    pi.registerCommand('process-confirmations', {
+      handler: async (_args, ctx) => {
+        const answers = await Promise.all([
+          ctx.ui.confirm('First process confirmation', 'Confirm first'),
+          ctx.ui.confirm('Second process confirmation', 'Confirm second'),
+        ]);
+        ctx.ui.notify('Confirmation results: ' + answers.join(', '));
+      },
+    });
     pi.on('user_bash', () => ({ operations: {
       async exec(_command, _cwd, { onData }) {
         onData(Buffer.from('Manual fixture output before exit\\n'));
@@ -139,7 +151,7 @@ await withAcceptanceCleanup(async () => {
   }`);
   const sessionDir = join(agent, 'sessions', 'fixture');
   await mkdir(sessionDir, { recursive: true });
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2MsAAAAASUVORK5CYII=';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAWSURBVChTY3DMfPgfH2ZAF0DHw0MBAHmlooHA5OB1AAAAAElFTkSuQmCC';
   const image = { type: 'image', mimeType: 'image/png', data: png };
   const text = (text) => ({ type: 'text', text });
   const thinking = { type: 'thinking', thinking: 'Earlier reasoning' };
@@ -266,21 +278,36 @@ await withAcceptanceCleanup(async () => {
   page = await context.newPage();
   await page.goto(`${base}/?cwd=${encodeURIComponent(project)}`, { waitUntil: 'domcontentloaded' });
   const composer = page.locator('textarea.chat-input-textarea');
-  const group = page.getByRole('button', { name: /^Process details/ });
+  const mainTranscript = page.locator('.transcript-rows').first();
+  const group = mainTranscript.getByRole('button', { name: /^Process details/ });
   let releasePrompt;
   const promptGate = new Promise((resolve) => { releasePrompt = resolve; });
   await page.route(/\/api\/agent\/[^/?]+$/, async (route) => {
     if (route.request().method() === 'POST' && route.request().postDataJSON()?.type === 'prompt') await promptGate;
     await route.continue();
   });
+  await page.locator('fieldset input[type="file"]').setInputFiles({
+    name: 'sample.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  });
+  const composerImages = composer.locator('xpath=ancestor::fieldset').locator('img[src^="blob:"], img[src^="data:image/png;base64,"]');
+  await expect(composerImages).toBeVisible();
   await composer.fill('Inspect the isolated sample');
   await composer.press('Enter');
   try {
     await expect(group).toContainText('Sending');
-    await expect(page.locator('.markdown-user-message').getByText('Inspect the isolated sample')).toBeVisible();
+    const promptRow = page.locator('.transcript-rows > div').filter({ hasText: 'Inspect the isolated sample' });
+    await expect(promptRow.getByText('Inspect the isolated sample', { exact: true })).toBeVisible();
+    const attachment = promptRow.locator('img[src^="data:image/png;base64,"]');
+    await expect(attachment).toBeVisible();
+    await expect.poll(() => attachment.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
     assert.equal(completions.length, 0);
   } finally { releasePrompt(); }
   await expect.poll(() => completions.length).toBe(1);
+  const modelPrompt = completions[0].messages.findLast((message) => message.role === 'user');
+  assert.ok(Array.isArray(modelPrompt?.content), 'The model prompt contains multipart content');
+  const modelImage = modelPrompt.content.find((part) => part.type === 'image_url');
+  assert.match(modelImage?.image_url.url ?? '', /^data:image\/[^;]+;base64,[A-Za-z0-9+/]+=*$/, 'The SDK passes the image to the model after normalization');
+  mark('PASS 1280×800 light: a real image attachment renders with the optimistic prompt during Sending and reaches the model');
   await expect(group).toContainText('Waiting for model');
   const count = group.getByTitle('Estimated token count while streaming');
   const rate = group.getByText(/\d+\.\d t\/s/);
@@ -299,7 +326,7 @@ await withAcceptanceCleanup(async () => {
   await expect(group).toHaveAttribute('aria-expanded', 'false');
   first.send({ content: 'I will read the sample.' });
   await expect(group).toContainText('Replying');
-  const transcript = page.locator('.transcript-rows');
+  const transcript = mainTranscript;
   const preface = transcript.getByText('I will read the sample.', { exact: true });
   await expect(preface).toHaveCount(1);
   await expect(preface).toBeVisible();
@@ -483,6 +510,9 @@ await withAcceptanceCleanup(async () => {
   mark('PASS 1280×800: the real blocking tool card accepts an answer while its process stays folded');
 
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+  const toolMetric = activeGroup.getByText('1 tool call', { exact: true });
+  await expect(toolMetric).toBeVisible();
+  const groupsBeforeManual = await group.count();
   await composer.fill('!fixture-manual');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByText('Manual fixture output before exit', { exact: true })).toBeVisible();
@@ -490,11 +520,50 @@ await withAcceptanceCleanup(async () => {
   await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText(/fixture-manual/).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
-  mark('PASS 1280×800: a manual ! command streams output independently of the folded Agent process');
+  const manualResult = transcript.getByRole('button', { name: 'bash fixture-manual', exact: true });
+  await expect(manualResult).toHaveAttribute('aria-expanded', 'false');
+  await manualResult.click();
+  await expect(transcript.getByText(/Manual fixture command finished/)).toBeVisible();
+  await expect(group).toHaveCount(groupsBeforeManual);
+  await expect(toolMetric).toBeVisible();
+  mark('PASS 1280×800: a manual ! command streams independently and leaves the folded Agent tool count unchanged');
 
   await checkExtensionDialogs(page, work, 1280);
   await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
   mark('PASS 1280×800: ordinary dialogs and the long-lived card operate with the Agent process folded');
+  for (const [command, title, result] of [
+    ['/process-confirmations', 'First process confirmation', 'Confirmation results: true, false'],
+    ['/e2e-dialog input', 'E2E input', 'E2E input result: Typed response'],
+    ['/e2e-dialog editor', 'E2E editor', 'E2E editor result: Edited response'],
+  ]) {
+    await composer.fill(command);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    await expect(dialog).toBeVisible();
+    const waitingGroup = group.filter({ hasText: 'Waiting for your response' });
+    await expect(waitingGroup).toBeVisible();
+    await dialog.getByRole('button', { name: 'Collapse', exact: true }).click();
+    if (await waitingGroup.getAttribute('aria-expanded') === 'true') await waitingGroup.click();
+    await page.getByRole('button', { name: new RegExp(`Awaiting response.*${title}`) }).click();
+    await expect(waitingGroup).toHaveAttribute('aria-expanded', 'false');
+    if (command === '/process-confirmations') {
+      await expect(dialog.getByText('+1 more', { exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Confirm', exact: true }).click();
+      const second = page.getByRole('dialog', { name: 'Second process confirmation', exact: true });
+      await expect(second).toBeVisible();
+      await expect(waitingGroup).toHaveAttribute('aria-expanded', 'false');
+      await second.getByRole('button', { name: 'Cancel', exact: true }).click();
+    } else {
+      const field = dialog.getByRole('textbox');
+      const editor = title === 'E2E editor';
+      await field.fill(editor ? 'Edited response' : 'Typed response');
+      await field.press(editor ? 'Control+Enter' : 'Enter');
+    }
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText(result, { exact: true })).toBeVisible();
+    await expect(waitingGroup).toHaveCount(0);
+  }
+  mark('PASS 1280×800: concurrent confirmations resolve in order, and text input and editor submit, with the Agent group folded');
 
   await composer.fill('/compact');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -597,11 +666,87 @@ await withAcceptanceCleanup(async () => {
   reconnectReply.send({ reasoning_content: 'Reasoning after the visible answer began' });
   await expect(liveRow).toContainText('Thinking');
   await checkRepair('later thinking leaves streamed prose visible', () => expect(liveProse).toBeVisible());
-  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await composer.fill('Steer the gated reply');
+  await page.getByRole('button', { name: 'Steer', exact: true }).click();
+  await composer.fill('Follow up on the gated reply');
+  await composer.press('Alt+Enter');
+  const queue = page.locator('fieldset').filter({ has: page.getByRole('button', { name: 'Recall to input' }) });
+  await expect(queue.getByText('Steer the gated reply', { exact: true })).toBeVisible();
+  await expect(queue.getByText('Follow up on the gated reply', { exact: true })).toBeVisible();
+  await queue.getByRole('button', { name: 'Recall to input' }).click();
+  await expect(composer).toHaveValue(/Steer the gated reply\s+Follow up on the gated reply/);
+  await expect(queue).toHaveCount(0);
+  mark('PASS 1280×800: simultaneous steering and follow-up appear in the composer queue and can be recalled');
+
+  await composer.fill('Ask independently in the side chat');
+  await page.getByRole('button', { name: 'Side chat', exact: true }).click();
+  const sideTab = page.getByRole('tab', { name: 'Side chat', exact: true });
+  await expect(sideTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('Side chat starts here', { exact: true })).toBeVisible();
+  await expect.poll(() => completions.length).toBe(12);
+  assert.match(JSON.stringify(completions[11].messages.at(-1)), /Ask independently in the side chat/);
+  completions[11].send({ role: 'assistant', content: 'Answer from the independent side chat.' });
+  completions[11].finish();
+  await expect(page.getByText('Answer from the independent side chat.', { exact: true })).toBeVisible();
+  await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
+  await expect(liveCount).toBeVisible();
+  await sideTab.getByRole('button', { name: /^Close / }).click();
+  await expect(sideTab).toHaveCount(0);
+  mark('PASS 1280×800: Side chat opens and answers while the original live Agent group stays folded');
+  const stop = page.getByRole('button', { name: 'Stop', exact: true });
+  await stop.click();
   await expect(liveRate).toHaveCount(0);
   await expect(liveCount).toHaveCount(0);
   reconnectReply.finish();
+  await expect(stop).toHaveCount(0);
   mark('PASS live stop: count and rate clear after stopping the active reply');
+
+  await composer.fill('Exercise provider retry exhaustion');
+  await composer.press('Enter');
+  await expect.poll(() => completions.length).toBe(13);
+  completions[12].finish('error');
+  const retryBanner = page.getByText(/Retrying \(1\/1\)/);
+  await expect(retryBanner).toBeVisible();
+  await expect.poll(() => completions.length).toBe(14);
+  await expect(retryBanner).toHaveCount(0);
+  completions[13].finish('network_error');
+  await expect(transcript.getByText(/provider finish_reason: network_error/i)).toBeVisible();
+  await expect(retryBanner).toHaveCount(0);
+  await expect(stop).toHaveCount(0);
+  assert.equal(completions.length, 14);
+  mark('PASS 1280×800: real SDK backoff displays the retry, restarting clears it, and exhaustion shows the provider error');
+
+  await expect(group.first()).toHaveAttribute('aria-expanded', 'false');
+  await userRow.hover();
+  await userRow.getByRole('button', { name: 'New session', exact: true }).click();
+  await expect.poll(() => {
+    const forkId = new URL(page.url()).searchParams.get('session');
+    return Boolean(forkId && forkId !== sessionId);
+  }).toBe(true);
+  await expect(composer).toHaveValue('Inspect the isolated sample');
+  await expect(composerImages).toBeVisible();
+  await expect(transcript.getByText('The sample was read.', { exact: true })).toHaveCount(0);
+  mark('PASS 1280×800: New session on a prompt above a folded group restores its text and attachment in an independent draft');
+
+  await page.locator(`a[href="${sessionHref}"]`).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('session')).toBe(sessionId);
+  await expect(group.first()).toHaveAttribute('aria-expanded', 'false');
+  const branchPrompt = transcript.getByText('Run two isolated tools', { exact: true }).locator('xpath=ancestor::div[@data-entry-id][1]');
+  await branchPrompt.hover();
+  await branchPrompt.getByRole('button', { name: 'Edit from here', exact: true }).click();
+  await expect(composer).toHaveValue('Run two isolated tools');
+  await expect(group.first()).toHaveAttribute('aria-expanded', 'false');
+  await composer.fill('Use the edited prompt in a new branch');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => completions.length).toBe(15);
+  assert.match(JSON.stringify(completions[14].messages.at(-1)), /Use the edited prompt in a new branch/);
+  completions[14].send({ role: 'assistant', content: 'Answer in the edited branch.' });
+  completions[14].finish();
+  await expect(transcript.getByText('Answer in the edited branch.', { exact: true })).toBeVisible();
+  await expect(transcript.getByText('Parallel experiment finished.', { exact: true })).toHaveCount(0);
+  assert.equal(new URL(page.url()).searchParams.get('session'), sessionId);
+  await expect(group.first()).toHaveAttribute('aria-expanded', 'false');
+  mark('PASS 1280×800: Edit from here sends a new branch in the same session while the preceding process stays folded');
 
   async function checkHistoryMetrics(target, mobile) {
     await target.goto(`${base}/?session=turn-metrics`, { waitUntil: 'domcontentloaded' });
