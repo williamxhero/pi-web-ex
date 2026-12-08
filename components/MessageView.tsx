@@ -36,7 +36,8 @@ import type { WebCardTool } from "@/lib/web-card-shell";
 import { toolFieldsOfInput, toolInputPreview, type ToolField } from "@/lib/tool-fields";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import { mcpToolLabel, prettyMcpResultText } from "@/lib/mcp-tool-display";
-import { streamRateKey, streamRateStart, streamTokensPerSecond, type StreamRateStart } from "@/lib/stream-token-rate";
+import { streamRateKey } from "@/lib/stream-token-rate";
+import { useStreamingMetrics } from "@/hooks/useStreamingMetrics";
 import { formatNoticeTokens, getTranscriptNotices } from "@/lib/transcript-notices";
 import { TRANSCRIPT_NOTICE_WARNING_COLOR, transcriptNoticeText } from "@/components/TranscriptNotices";
 import type {
@@ -55,56 +56,7 @@ import type {
 import { isRecord } from "@/lib/is-record";
 import { errorMessage } from "@/lib/errors";
 
-// CJK chars ~1 token each (GLM/DeepSeek/GPT-o200k); other chars ~4 chars/token.
-const CJK_PATTERN = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2fa1f}\uac00-\ud7af]/u;
-function estimateTokens(text: string): number {
-  let cjk = 0;
-  let rest = 0;
-  for (const ch of text) {
-    if (CJK_PATTERN.test(ch)) cjk++;
-    else rest++;
-  }
-  return cjk + rest / 4;
-}
-
-interface TokenEstimateCacheEntry {
-  text: string;
-  tokens: number;
-}
-
-export function getTokenEstimateText(block: AssistantContentBlock): string | null {
-  if (block.type === "text") return block.text;
-  if (block.type === "thinking") return block.thinking;
-  if (block.type === "toolCall") return block.rawInput ?? JSON.stringify(block.input ?? {}) ?? "";
-  return null;
-}
-
-function isHighSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
-}
-
-function isLowSurrogate(codeUnit: number): boolean {
-  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
-}
-
-function estimateUpdatedTokens(previous: TokenEstimateCacheEntry | undefined, text: string): number {
-  if (!previous || !text.startsWith(previous.text)) return estimateTokens(text);
-
-  let baseTokens = previous.tokens;
-  let suffixStart = previous.text.length;
-  // A streamed delta can complete a surrogate pair that was counted as two
-  // non-CJK code points in the previous update.
-  if (
-    suffixStart > 0
-    && suffixStart < text.length
-    && isHighSurrogate(previous.text.charCodeAt(suffixStart - 1))
-    && isLowSurrogate(text.charCodeAt(suffixStart))
-  ) {
-    baseTokens -= 1 / 4;
-    suffixStart--;
-  }
-  return baseTokens + estimateTokens(text.slice(suffixStart));
-}
+export { getTokenEstimateText } from "@/hooks/useStreamingMetrics";
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
@@ -706,33 +658,12 @@ function AssistantMessageView({
   const unansweredTruncation = truncated && !hasAssistantAnswer(message);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const streamStartRef = useRef<StreamRateStart | null>(null);
-  const rateKey = streamRateKey(message);
-  const streamRateKeyRef = useRef(rateKey);
-  streamRateKeyRef.current = rateKey;
-  const [tps, setTps] = useState<number | null>(null);
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
-  const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
-  const estimatedTokens = useMemo(() => {
-    if (!isStreaming || hideAssistantHeader) {
-      tokenEstimateCacheRef.current = new Map();
-      return 0;
-    }
-    const nextCache = new Map<number, TokenEstimateCacheEntry>();
-    let total = 0;
-    for (const [originalIndex, block] of (streamContent ?? message.content).entries()) {
-      const text = getTokenEstimateText(block);
-      if (text === null) continue;
-      const tokens = estimateUpdatedTokens(tokenEstimateCacheRef.current.get(originalIndex), text);
-      nextCache.set(originalIndex, { text, tokens });
-      total += tokens;
-    }
-    tokenEstimateCacheRef.current = nextCache;
-    return total;
-  }, [streamContent, message.content, isStreaming, hideAssistantHeader]);
-  const estimatedTokensRef = useRef(estimatedTokens);
-  estimatedTokensRef.current = estimatedTokens;
+  const { estimatedTokens, tps } = useStreamingMetrics(
+    isStreaming && !hideAssistantHeader ? streamContent ?? message.content : undefined,
+    streamRateKey(message),
+  );
 
   // Streaming-based timing for thinking blocks
   const blockStartTimesRef = useRef<Map<number, number>>(new Map());
@@ -797,8 +728,6 @@ function AssistantMessageView({
         }
         return next;
       });
-      streamStartRef.current = null;
-      setTps(null);
       return;
     }
     const tick = () => {
@@ -826,12 +755,6 @@ function AssistantMessageView({
         }
         return changed ? next : prev;
       });
-
-      const tokens = estimatedTokensRef.current;
-      if (tokens === 0) return;
-      streamStartRef.current ??= streamRateStart(streamRateKeyRef.current, tokens, now);
-      const rate = streamTokensPerSecond(streamStartRef.current, tokens, now);
-      if (rate !== null) setTps(rate);
     };
     const id = setInterval(tick, 300);
     return () => clearInterval(id);
@@ -848,7 +771,7 @@ function AssistantMessageView({
       onMouseLeave={() => setHovered(false)}
     >
       {!hideAssistantHeader && <AssistantMessageHeader
-        modelName={message.provider ? getModelDisplayName(message.provider, message.model, modelNames) : undefined}
+        modelName={message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : undefined}
         estimatedTokens={isStreaming ? Math.round(estimatedTokens) : 0}
         tps={isStreaming ? tps : null}
       />}
@@ -1183,7 +1106,7 @@ export function formatToolDuration(ms: number): string {
  * redraws its `Elapsed`, then pi's measured time once the call ends. Its own state, so a tick
  * re-renders only this span.
  */
-function ToolClockTime({ clock }: { clock: ToolClock }) {
+export function ToolClockTime({ clock, className }: { clock: ToolClock; className?: string }) {
   const running = "startedAt" in clock;
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
@@ -1193,7 +1116,7 @@ function ToolClockTime({ clock }: { clock: ToolClock }) {
   }, [running]);
   const ms = toolClockMs(clock, now);
   if (ms < TOOL_DURATION_MIN_MS) return null;
-  return <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{formatToolDuration(ms)}</span>;
+  return <span className={className} style={className ? undefined : { fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{formatToolDuration(ms)}</span>;
 }
 
 // `resultFooter` is drawn under the result, so only while the card is expanded:

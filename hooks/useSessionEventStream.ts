@@ -55,6 +55,7 @@ export interface UseSessionEventStreamOptions {
   isCompactingRef: RefObject<boolean>;
   extensionUiCountRef: RefObject<number>;
   onEvent: (event: AgentWireEvent) => void;
+  onInterrupted: () => void;
   /**
    * Reads the server's state at the end of a left session's grace and shows a
    * run it finds. `isCurrent()` turns false once the grace is cancelled: show
@@ -122,6 +123,7 @@ export function useSessionEventStream(options: UseSessionEventStreamOptions) {
       ),
       // The wire boundary: the stream's JSON is the server's `AgentWireEvent`.
       onEvent: (event) => callbacksRef.current.onEvent(event),
+      onInterrupted: () => callbacksRef.current.onInterrupted(),
       shouldMaintain: wantsEventStream,
       readinessTimeoutMs: EVENT_STREAM_READY_TIMEOUT_MS,
       reconnectDelayMs: EVENT_STREAM_RECONNECT_DELAY_MS,

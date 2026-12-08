@@ -637,6 +637,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     isCompactingRef,
     extensionUiCountRef,
     onEvent: (event) => handleAgentEventRef.current?.(event),
+    onInterrupted: () => dispatch({ type: "pause-rate" }),
     checkGraceEnd,
     onReattached: (sid) => readAfterReattachRef.current(sid),
     onDebugSnapshotReaderChange,
@@ -2123,6 +2124,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // parent's card; listed here it would show as a top-level running tool,
         // and a call cut off by its script can end after the parent did.
         if (isNestedToolExecutionEvent(event)) break;
+        dispatch({ type: "pause-rate" });
         const id = event.toolCallId;
         const name = event.toolName;
         const startedAt = performance.now();

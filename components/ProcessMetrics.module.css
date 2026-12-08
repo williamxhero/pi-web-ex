@@ -1,0 +1,89 @@
+.header {
+  container-type: inline-size;
+}
+
+.activity {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metrics {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 64%;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.metrics > span {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+[aria-expanded="true"] .toolClock {
+  display: none;
+}
+
+.metrics > span + span::before {
+  content: "";
+  flex: none;
+  height: 0.8em;
+  margin-inline: 0.6em;
+  border-inline-start: 1px solid var(--border);
+}
+
+.metrics > .model,
+.metrics > .cache {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.model > span,
+.cache > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.count {
+  flex: none;
+  min-width: 6ch;
+  justify-content: flex-end;
+  color: var(--text-muted);
+}
+
+.rate {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.rate > span {
+  min-width: 12ch;
+  text-align: end;
+}
+
+.cache {
+  color: var(--warning);
+}
+
+@container (max-width: 420px) {
+  .metrics > .rate,
+  [aria-expanded="false"] .metrics > .model {
+    display: none;
+  }
+
+  [aria-expanded="false"] .model + .count::before {
+    content: none;
+  }
+}
+
+@container (max-width: 310px) {
+  .metrics > .cache {
+    display: none;
+  }
+}

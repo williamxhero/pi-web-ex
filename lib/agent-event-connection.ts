@@ -55,6 +55,7 @@ export interface AgentEventConnectionOptions {
    */
   staleAfterMs?: number;
   onUnexpectedError?(error: unknown): void;
+  onInterrupted?(): void;
 }
 
 const EVENT_SOURCE_OPEN = 1;
@@ -258,6 +259,7 @@ export class AgentEventConnection {
     if (this.current !== connection) return;
     this.lastError = { reason, message: reason === "startup_error" ? error.message : null, at: Date.now() };
     this.discard(connection, error);
+    this.options.onInterrupted?.();
     if (error.status === "startup_error") this.stopRetrying();
     else this.scheduleRetry(connection.sessionId);
   }

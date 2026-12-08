@@ -1,5 +1,6 @@
 import type { ClientAssistantMessageEvent } from "./agent-event-wire";
 import { normalizeStreamingToolCalls } from "./normalize";
+import { forgetStreamRateStart, streamRateKey } from "./stream-token-rate";
 import type {
   AgentMessage,
   AssistantContentBlock,
@@ -11,11 +12,13 @@ export type { ClientAssistantMessageEvent } from "./agent-event-wire";
 export interface StreamingState {
   isStreaming: boolean;
   streamingMessage: AssistantMessage | null;
+  ratePaused?: boolean;
 }
 
 export type StreamAction =
   | { type: "start" }
   | { type: "resume" }
+  | { type: "pause-rate" }
   | { type: "snapshot"; message: AgentMessage }
   | { type: "delta"; event: ClientAssistantMessageEvent }
   | { type: "end" };
@@ -38,6 +41,7 @@ function updateContentBlock(
   if (!nextBlock) return state;
   content[contentIndex] = nextBlock;
   return {
+    ...state,
     isStreaming: true,
     streamingMessage: { ...message, content },
   };
@@ -136,6 +140,8 @@ export function streamReducer(
       return { isStreaming: true, streamingMessage: null };
     case "resume":
       return { ...state, isStreaming: true };
+    case "pause-rate":
+      return state.streamingMessage && !state.ratePaused ? { ...state, ratePaused: true } : state;
     case "snapshot": {
       const message = normalizeStreamingToolCalls(action.message);
       return message.role === "assistant"
@@ -172,6 +178,10 @@ export function createStreamingStore(): StreamingStore {
     dispatch(action) {
       const next = streamReducer(state, action);
       if (next === state) return;
+      const previous = state.streamingMessage;
+      if (previous && (next.ratePaused || !next.streamingMessage || streamRateKey(previous) !== streamRateKey(next.streamingMessage))) {
+        forgetStreamRateStart(streamRateKey(previous));
+      }
       state = next;
       for (const listener of listeners) listener();
     },

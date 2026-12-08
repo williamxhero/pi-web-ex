@@ -33,6 +33,11 @@ export function streamRateStart(key: string | null, tokens: number, now: number)
   return start;
 }
 
+/** A gap in observation invalidates the old baseline even if the reply resumes. */
+export function forgetStreamRateStart(key: string | null): void {
+  if (key !== null) starts.delete(key);
+}
+
 export function streamTokensPerSecond(start: StreamRateStart, tokens: number, now: number): number | null {
   const elapsedSeconds = (now - start.at) / 1000;
   return elapsedSeconds > 0.5 ? (tokens - start.tokens) / elapsedSeconds : null;
