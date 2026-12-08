@@ -83,7 +83,10 @@ export function useStreamingMetrics(content: AssistantContentBlock[] | undefined
       const tokens = latest.current;
       start ??= streamRateStart(rateKey, tokens, now);
       const value = streamTokensPerSecond(start, tokens, now);
-      if (value !== null) setRate({ key: rateKey, value });
+      if (value === null) return;
+      setRate((previous) =>
+        previous?.key === rateKey && Object.is(previous.value, value) ? previous : { key: rateKey, value },
+      );
     }, 300);
     return () => clearInterval(timer);
   }, [rateKey, sampling]);

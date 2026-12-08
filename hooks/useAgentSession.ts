@@ -55,6 +55,7 @@ import { CODEMODE_TOOL_NAME, getCodemodeProgress } from "@/lib/codemode-view";
 import { extensionErrorMessage } from "@/lib/startup-issues";
 import { bareMcpOpensSettings } from "@/lib/mcp-command";
 import { copyText } from "@/lib/clipboard";
+import { errorMessage } from "@/lib/errors";
 import type { SettingsSection } from "@/lib/settings-navigation";
 import { withTranscriptNotices } from "@/lib/transcript-notices";
 import { applyToolClockEvent, endedToolClocks, NO_TOOL_CLOCKS, withoutToolClock, type ToolClocks } from "@/lib/tool-clock";
@@ -2146,7 +2147,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const name = event.toolName;
         const partialResult = event.partialResult as Partial<ToolResultMessage> | undefined;
         const content = partialResult?.content;
-        // The transcript pairs live output with the call that emitted it.
         if (Array.isArray(content)) {
           setActiveToolResults((prev) => {
             const next = new Map(prev);
@@ -2689,7 +2689,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return true;
     } catch (e) {
       if (settleFromReply()) {
-        setCompactError(e instanceof Error ? e.message : String(e));
+        setCompactError(errorMessage(e));
         setCompactResult(null);
       }
       return false;

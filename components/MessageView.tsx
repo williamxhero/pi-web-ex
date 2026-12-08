@@ -170,8 +170,6 @@ interface Props {
   inProcess?: boolean;
   processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
-  /** Visible blocks may be split across the group and the live answer. Estimate from the whole reply. */
-  streamContent?: AssistantContentBlock[];
   hideAssistantHeader?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
@@ -272,12 +270,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, streamContent, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} streamContent={streamContent} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -299,7 +297,6 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.inProcess === next.inProcess
     && prev.processMessageKey === next.processMessageKey
     && prev.currentProcessBlock === next.currentProcessBlock
-    && prev.streamContent === next.streamContent
     && prev.hideAssistantHeader === next.hideAssistantHeader
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
@@ -612,7 +609,6 @@ function AssistantMessageView({
   inProcess,
   processMessageKey,
   currentProcessBlock,
-  streamContent,
   hideAssistantHeader,
   toolResults,
   toolClocks,
@@ -636,7 +632,6 @@ function AssistantMessageView({
   inProcess?: boolean;
   processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
-  streamContent?: AssistantContentBlock[];
   hideAssistantHeader?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   toolClocks?: ToolClocks;
@@ -670,7 +665,7 @@ function AssistantMessageView({
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
   const { estimatedTokens, tps } = useStreamingMetrics(
-    isStreaming && !hideAssistantHeader ? streamContent ?? message.content : undefined,
+    isStreaming && !hideAssistantHeader ? message.content : undefined,
     streamRateKey(message),
   );
 
@@ -1020,7 +1015,6 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
   tRef.current = t;
   const preview = getThinkingPreview(block.thinking);
 
-  // Apply the transcript preference to thinking displayed outside Process details.
   useEffect(() => {
     if (inProcess) return;
     const onChange = () => setExpanded(isThinkingExpandedByDefault());

@@ -85,7 +85,7 @@ globalThis.MutationObserver = class {
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const { skipOffscreenRows } = await jiti.import("./useSkipOffscreenRows.ts");
-const { setFontWeight } = await jiti.import("./useFontPreferences.ts");
+const { setFontWeight } = await jiti.import("@/hooks/useFontPreferences");
 
 function transcript() {
   observers.intersection.clear();
