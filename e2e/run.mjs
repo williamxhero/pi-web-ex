@@ -55,7 +55,7 @@ const text = (i) => `E2E message ${String(i).padStart(4, "0")}`;
 const ids = (start, end) => Array.from({ length: end - start }, (_, i) => `e${start + i}`);
 
 function message(id, parentId, role, content) {
-  return { type: "message", id, parentId, timestamp, message: { role, content } };
+  return { type: "message", id, parentId, timestamp, message: { role, content, timestamp: Date.parse(timestamp) } };
 }
 
 function writeSession(id, entries) {
@@ -266,7 +266,7 @@ try {
 
   browser = await chromium.launch();
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-    context = await browser.newContext({ viewport, locale: "en-US" });
+    context = await browser.newContext({ viewport, locale: "en-US", timezoneId: "UTC" });
     await context.tracing.start({ screenshots: true, snapshots: true });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -288,27 +288,25 @@ try {
     const sentinel = page.getByText("Scroll up to load earlier messages", { exact: true });
     await sentinel.waitFor({ state: "attached" });
     assert.equal(await page.getByText(text(4949), { exact: true }).count(), 0);
-    // The minimap numbers turns from the session's first, not the loaded page's (#791):
-    // e0..e4949 hold 2475 user messages, so the turn asking text(4998) is 2500.
-    const readMinimapTurn = async (screenshot) => {
+    const readMinimap = async () => {
       const node = page.locator("[data-minimap-node-index='0']");
       await node.waitFor();
       const rect = await node.boundingBox();
       assert.ok(rect);
       await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
       const preview = page.locator("[data-minimap-preview-box]");
-      const turn = preview.locator("[data-minimap-preview-index]").filter({ hasText: text(4998) });
-      const result = {
-        number: await turn.locator("span[aria-hidden='true']").first().textContent(),
-        earlier: await preview.locator("[data-minimap-preview-earlier]").textContent(),
-      };
-      await page.screenshot({ path: join(artifacts, screenshot) });
+      await preview.getByText(text(0), { exact: true }).waitFor({ state: "attached" });
+      assert.equal(await preview.locator("[data-minimap-preview-index]").count(), 2500);
+      assert.equal(await preview.locator("[data-minimap-preview-earlier]").count(), 0);
+      const latest = preview.locator("[data-minimap-preview-index]").filter({ hasText: text(4998) });
+      assert.deepEqual(await latest.locator("time > span").allTextContents(), ["08/23", "00:00"]);
       await page.mouse.move(0, 0);
       await preview.waitFor({ state: "detached" });
-      return result;
     };
     if (viewport.width > 600) {
-      assert.deepEqual(await readMinimapTurn("minimap-turns-first-page.png"), { number: "2500", earlier: "Earlier turns not loaded: 2475. Click to load" });
+      await readMinimap();
+      assert.equal(olderResponses.length, 0, "Opening the preview must not request older transcript pages");
+      assert.equal(await page.getByText(text(4949), { exact: true }).count(), 0);
     }
 
     // Exercise the real IntersectionObserver and prepend path, twice.
@@ -345,21 +343,7 @@ try {
     // The sidebar also displays the first message as the session title.
     assert.deepEqual(rendered.filter((value) => value !== text(0)),
       Array.from({ length: 5000 - oldest }, (_, i) => text(oldest + i)), "Missing, reordered, or duplicate chat messages");
-    if (viewport.width > 600) {
-      // The minimap lists the turns again a moment after a page lands (its
-      // measure is throttled), while `turnsBefore` changes with the page: read
-      // too soon, the last page's turns are numbered from the new count.
-      let paged;
-      for (let attempt = 0; attempt < 20; attempt++) {
-        paged = await readMinimapTurn("minimap-turns-paged.png");
-        if (paged.number === "2500") break;
-        await page.waitForTimeout(100);
-      }
-      assert.deepEqual(paged, {
-        number: "2500",
-        earlier: `Earlier turns not loaded: ${oldest / 2}. Click to load`,
-      }, "Loading older pages must not renumber minimap turns");
-    }
+    if (viewport.width > 600) await readMinimap();
     await page.screenshot({ path: join(artifacts, `history-${viewport.width}.png`) });
 
     await page.goto(`${base}/?session=${BRANCH}`, { waitUntil: "domcontentloaded" });

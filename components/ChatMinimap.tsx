@@ -7,22 +7,25 @@ import {
   markdownPreviewRemarkPlugins,
   normalizeDisplayMath,
 } from "@/lib/markdown";
-import { hasTurnRef, isHiddenCustomMessage, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { findFinalAssistantIndex, hasTurnRef, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { mergeConversationPreview, type ConversationPreviewRow } from "@/lib/conversation-preview";
 import { loadMinimapPreviewLocked, saveMinimapPreviewLocked } from "@/lib/minimap-preview-lock";
-import type { AgentMessage, AssistantMessage, CustomMessage, TextContent, UserMessage } from "@/lib/types";
+import type { AgentMessage, AssistantMessage, TextContent, UserMessage } from "@/lib/types";
 import { useI18n } from "@/hooks/useI18n";
 import styles from "./ChatMinimap.module.css";
 import { LockToggle } from "./LockToggle";
 
 interface Props {
   messages: AgentMessage[];
-  /** The reply being streamed, read when the turns are measured: it never re-renders the minimap. */
-  getStreamingMessage: () => Partial<AgentMessage> | null;
+  /** During a run, the last turn has no final reply yet. */
+  openTail: boolean;
   scrollContainer: RefObject<HTMLDivElement | null>;
   messageRefs: RefObject<(HTMLDivElement | null)[]>;
-  onRevealHistory: () => void;
-  /** Turns of the branch the server has not sent yet: numbers continue from it (#791). */
-  turnsBefore: number;
+  onRevealHistory: (entryId: string | undefined, signal: AbortSignal) => Promise<boolean>;
+  entryIds: readonly (string | undefined)[];
+  sessionId?: string;
+  leafId: string | null;
+  hasEarlierMessages: boolean;
   /** ChatWindow's getTurnAnchors() over `messages`: the minimap groups and reads refs as it renders. */
   turnAnchors: readonly boolean[];
 }
@@ -41,12 +44,17 @@ interface AssistantPreview {
   element: HTMLDivElement | null;
 }
 
-interface TurnInfo {
-  userMessage: UserMessage | CustomMessage;
-  assistantPreviews: AssistantPreview[];
+interface PreviewTurn {
+  userMessage: UserMessage | null;
+  anchorElement: HTMLDivElement | null;
+  assistant: AssistantPreview | null;
+  timestamp?: number;
+  promptId?: string;
+  answerId?: string;
+}
+
+interface TurnInfo extends PreviewTurn {
   scrollTop: number | null;
-  /** Tool calls issued anywhere in this turn's assistant replies. */
-  toolCount: number;
 }
 
 interface NodeInfo {
@@ -55,7 +63,7 @@ interface NodeInfo {
   index: number;
 }
 
-function getUserPreview(message: UserMessage | CustomMessage): string {
+function getUserPreview(message: UserMessage): string {
   if (typeof message.content === "string") return message.content.trim();
   return message.content
     .filter((block): block is TextContent => block.type === "text")
@@ -64,24 +72,60 @@ function getUserPreview(message: UserMessage | CustomMessage): string {
     .trim();
 }
 
-/** Tool calls in one assistant message. A reply can both answer and call
- *  tools, so this counts blocks rather than text-less messages. */
-export function countToolCalls(message: AgentMessage | Partial<AgentMessage>): number {
-  if (message.role !== "assistant" || !Array.isArray(message.content)) return 0;
-  return message.content.reduce(
-    (total, block) => total + (block.type === "toolCall" ? 1 : 0),
-    0,
-  );
-}
-
-function getAssistantAnswerMarkdown(message: AgentMessage | Partial<AgentMessage>): string {
-  if (message.role !== "assistant") return "";
-  const { answerBlocks } = splitFinalAssistantBlocks(message as AssistantMessage);
+function getAssistantAnswerMarkdown(message: AssistantMessage): string {
+  const { answerBlocks } = splitFinalAssistantBlocks(message);
   return answerBlocks
     .filter((block): block is TextContent => block.type === "text")
     .map((block) => block.text)
     .join("\n\n")
     .trim();
+}
+
+export function collectPreviewTurns(
+  messages: AgentMessage[],
+  anchors: readonly boolean[],
+  refs: readonly (HTMLDivElement | null)[],
+  openTail: boolean,
+  entryIds: readonly (string | undefined)[] = [],
+): PreviewTurn[] {
+  const turns: PreviewTurn[] = [];
+  let refIndex = 0;
+  const elements = messages.map((message, index) => (
+    hasTurnRef(message, anchors[index]) ? refs[refIndex++] ?? null : null
+  ));
+
+  for (let start = 0; start < messages.length;) {
+    const anchorIndex = anchors[start] ? start : -1;
+    let end = start + 1;
+    while (end < messages.length && !anchors[end]) end++;
+
+    const anchor = anchorIndex >= 0 ? messages[anchorIndex] : null;
+    const userMessage = anchor?.role === "user" ? anchor as UserMessage : null;
+    const finalIndex = openTail && end === messages.length
+      ? -1
+      : findFinalAssistantIndex(messages, anchorIndex, end);
+    const markdown = finalIndex >= 0 ? getAssistantAnswerMarkdown(messages[finalIndex] as AssistantMessage) : "";
+    const assistant = markdown ? { markdown, element: elements[finalIndex] } : null;
+    if (userMessage || assistant) {
+      const timestamp = userMessage ? userMessage.timestamp : messages[finalIndex]?.timestamp;
+      turns.push({ userMessage, anchorElement: userMessage ? elements[start] : null, assistant, timestamp, promptId: userMessage ? entryIds[start] : undefined, answerId: entryIds[finalIndex] });
+    }
+    start = end;
+  }
+  return turns;
+}
+
+export function PreviewTimestamp({ timestamp }: { timestamp?: number }) {
+  if (timestamp === undefined) return null;
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return null;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return (
+    <time className={styles.timestamp} dateTime={date.toISOString()} title={date.toLocaleString()}>
+      <span>{pad(date.getMonth() + 1)}/{pad(date.getDate())}</span>
+      <span>{pad(date.getMinutes())}:{pad(date.getSeconds())}</span>
+    </time>
+  );
 }
 
 function PreviewHeading({
@@ -251,11 +295,11 @@ function layoutNodes(allNodes: NodeInfo[], minimapHeight: number): NodeLayout {
 
 export const ChatMinimap = memo(function ChatMinimap({
   messages,
-  getStreamingMessage,
+  openTail,
   scrollContainer,
   messageRefs,
   onRevealHistory,
-  turnsBefore,
+  entryIds, sessionId, leafId, hasEarlierMessages,
   turnAnchors,
 }: Props) {
   const { t } = useI18n();
@@ -279,16 +323,42 @@ export const ChatMinimap = memo(function ChatMinimap({
   const previewHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeNodeLockRef = useRef<{ index: number; until: number } | null>(null);
   const pendingNavigationRef = useRef<{
-    nodeIndex: number;
+    node: NodeInfo;
     target: "user" | "assistant" | "heading";
-    assistantIndex?: number;
     headingIndex?: number;
   } | null>(null);
 
+  const navigationAbortRef = useRef<AbortController | null>(null);
+  const historyKey = sessionId && hasEarlierMessages ? JSON.stringify([sessionId, leafId]) : null;
+  const [history, setHistory] = useState<{ key: string; rows: ConversationPreviewRow[] } | null>(null);
+  const historyRows = history && history.key === historyKey ? history.rows : null;
+  useEffect(() => {
+    if (!minimapHovered || !historyKey || !sessionId || history?.key === historyKey) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ view: "preview" });
+    if (leafId) params.set("leafId", leafId);
+    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params}`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const { rows } = await response.json() as { rows: ConversationPreviewRow[] };
+        if (!controller.signal.aborted) setHistory({ key: historyKey, rows });
+      })
+      .catch(() => { /* Retry on the next hover. The loaded rows remain usable. */ });
+    return () => controller.abort();
+  }, [history?.key, historyKey, leafId, minimapHovered, sessionId]);
+  useEffect(() => () => {
+    navigationAbortRef.current?.abort();
+    pendingNavigationRef.current = null;
+  }, [sessionId, leafId]);
+
+  const previewInputsRef = useRef({ entryIds, historyRows });
+  previewInputsRef.current = { entryIds, historyRows };
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const turnAnchorsRef = useRef(turnAnchors);
   turnAnchorsRef.current = turnAnchors;
+  const openTailRef = useRef(openTail);
+  openTailRef.current = openTail;
 
   const nodeLayout = useMemo(
     () => layoutNodes(allNodes, minimapHeight),
@@ -348,54 +418,27 @@ export const ChatMinimap = memo(function ChatMinimap({
 
       const refs = messageRefs.current;
       const containerRect = scrollEl.getBoundingClientRect();
-      const turns: TurnInfo[] = [];
-      let refIndex = 0;
-      let currentTurn: TurnInfo | null = null;
-
-      const streamingMessage = getStreamingMessage();
-      const allMessages: (AgentMessage | Partial<AgentMessage>)[] = streamingMessage
-        ? [...messagesRef.current, streamingMessage]
-        : messagesRef.current;
-      for (const [messageIdx, message] of allMessages.entries()) {
-        // The streaming reply, past `messages`, is never an anchor.
-        const isAnchor = turnAnchorsRef.current[messageIdx] === true;
-        if (!isAnchor && message.role !== "assistant") continue;
-        // ChatWindow's refs, in the same order: a hidden anchor renders nothing and has none.
-        let element: HTMLDivElement | null = null;
-        if (hasTurnRef(message, isAnchor)) {
-          element = refs?.[refIndex] ?? null;
-          refIndex++;
-        }
-
-        if (isAnchor) {
-          currentTurn = null;
-          const elementRect = element?.getBoundingClientRect();
-          currentTurn = {
-            userMessage: message as UserMessage | CustomMessage,
-            assistantPreviews: [],
-            scrollTop: elementRect
-              ? elementRect.top - containerRect.top + scrollEl.scrollTop
-              : null,
-            toolCount: 0,
-          };
-          turns.push(currentTurn);
-          continue;
-        }
-
-        if (!currentTurn) continue;
-        // A turn a hidden message opened starts where its first reply shows.
-        if (currentTurn.scrollTop === null && element && isHiddenCustomMessage(currentTurn.userMessage)) {
-          currentTurn.scrollTop = element.getBoundingClientRect().top - containerRect.top + scrollEl.scrollTop;
-        }
-        currentTurn.toolCount += countToolCalls(message);
-        const answerMarkdown = getAssistantAnswerMarkdown(message);
-        if (answerMarkdown) {
-          currentTurn.assistantPreviews.push({
-            markdown: answerMarkdown,
-            element,
-          });
-        }
-      }
+      const { entryIds: ids, historyRows: earlier } = previewInputsRef.current;
+      const loaded = collectPreviewTurns(messagesRef.current, turnAnchorsRef.current, refs, openTailRef.current, ids);
+      const promptRefs = new Map(loaded.filter(turn => turn.promptId).map(turn => [turn.promptId, turn.anchorElement]));
+      const answerRefs = new Map(loaded.filter(turn => turn.answerId).map(turn => [turn.answerId, turn.assistant?.element ?? null]));
+      const rows = earlier ? mergeConversationPreview(earlier, loaded.map(turn => ({
+        prompt: turn.userMessage ? { entryId: turn.promptId, text: getUserPreview(turn.userMessage), timestamp: turn.userMessage.timestamp } : undefined,
+        answer: turn.assistant ? { entryId: turn.answerId, text: turn.assistant.markdown, timestamp: turn.timestamp } : undefined,
+        liveTurn: turn,
+      }))).map((row): PreviewTurn => ({
+        userMessage: row.prompt ? { role: "user", content: row.prompt.text, timestamp: row.prompt.timestamp } : null,
+        anchorElement: row.prompt?.entryId ? promptRefs.get(row.prompt.entryId) ?? null : ("liveTurn" in row ? row.liveTurn.anchorElement : null),
+        assistant: row.answer ? { markdown: row.answer.text, element: row.answer.entryId ? answerRefs.get(row.answer.entryId) ?? null : ("liveTurn" in row ? row.liveTurn.assistant?.element ?? null : null) } : null,
+        timestamp: row.prompt ? row.prompt.timestamp : row.answer?.timestamp,
+        promptId: row.prompt?.entryId,
+        answerId: row.answer?.entryId,
+      })) : loaded;
+      const turns = rows.map((turn) => {
+        const element = turn.userMessage ? turn.anchorElement : turn.assistant?.element;
+        const rect = element?.getBoundingClientRect();
+        return { ...turn, scrollTop: rect ? rect.top - containerRect.top + scrollEl.scrollTop : null };
+      });
 
       const nextNodes = createTurnNodes(turns);
       setMinimapHeight(minimapEl.clientHeight);
@@ -406,12 +449,14 @@ export const ChatMinimap = memo(function ChatMinimap({
 
       const pendingNavigation = pendingNavigationRef.current;
       const pendingNode = pendingNavigation
-        ? nextNodes[pendingNavigation.nodeIndex]
+        ? nextNodes.find(node => {
+            const key = pendingNavigation.target === "user" && pendingNavigation.node.targetTurn.userMessage ? "promptId" : "answerId";
+            const id = pendingNavigation.node.targetTurn[key];
+            return id ? node.targetTurn[key] === id : node.index === pendingNavigation.node.index;
+          })
         : null;
       if (pendingNavigation && pendingNode) {
-        const assistant = pendingNavigation.assistantIndex === undefined
-          ? null
-          : pendingNode.targetTurn.assistantPreviews[pendingNavigation.assistantIndex];
+        const assistant = pendingNode.targetTurn.assistant;
         let targetTop: number | null = pendingNode.targetTurn.scrollTop;
         if (pendingNavigation.target === "assistant") {
           const assistantRect = assistant?.element?.getBoundingClientRect();
@@ -438,7 +483,7 @@ export const ChatMinimap = memo(function ChatMinimap({
         scrollEl.scrollTo({ top: Math.max(0, targetTop - targetOffset), behavior: "smooth" });
       }
     }, 150);
-  }, [getStreamingMessage, lockActiveNode, messageRefs, scrollContainer, syncActiveNode]);
+  }, [lockActiveNode, messageRefs, scrollContainer, syncActiveNode]);
 
   useEffect(() => {
     const el = scrollContainer.current;
@@ -473,15 +518,28 @@ export const ChatMinimap = memo(function ChatMinimap({
       updateScroll();
     }, 50);
     return () => clearTimeout(timeout);
-  }, [messages.length, turnAnchors, measureNodes, updateScroll]);
+  }, [messages, entryIds, historyRows, turnAnchors, openTail, measureNodes, updateScroll]);
+
+  const revealNode = useCallback((node: NodeInfo, target: "user" | "assistant" | "heading", headingIndex?: number) => {
+    navigationAbortRef.current?.abort();
+    const controller = new AbortController();
+    navigationAbortRef.current = controller;
+    const pending = { node, target, headingIndex };
+    pendingNavigationRef.current = pending;
+    const entryId = target === "user" && node.targetTurn.userMessage ? node.targetTurn.promptId : node.targetTurn.answerId;
+    void onRevealHistory(entryId, controller.signal).then(found => {
+      if (pendingNavigationRef.current !== pending) return;
+      if (!found) pendingNavigationRef.current = null;
+      else measureNodes();
+    });
+  }, [measureNodes, onRevealHistory]);
 
   const scrollToNode = useCallback((node: NodeInfo, behavior: ScrollBehavior) => {
     const scrollEl = scrollContainer.current;
     if (!scrollEl) return;
     lockActiveNode(node.index);
     if (node.targetTurn.scrollTop === null) {
-      pendingNavigationRef.current = { nodeIndex: node.index, target: "user" };
-      onRevealHistory();
+      revealNode(node, "user");
       return;
     }
     const targetTop = Math.max(
@@ -489,19 +547,14 @@ export const ChatMinimap = memo(function ChatMinimap({
       node.targetTurn.scrollTop - scrollEl.clientHeight * 0.3,
     );
     scrollEl.scrollTo({ top: targetTop, behavior });
-  }, [lockActiveNode, onRevealHistory, scrollContainer]);
+  }, [lockActiveNode, revealNode, scrollContainer]);
 
-  const scrollToAssistant = useCallback((node: NodeInfo, assistantIndex: number) => {
+  const scrollToAssistant = useCallback((node: NodeInfo) => {
     const scrollEl = scrollContainer.current;
     if (!scrollEl) return;
-    const assistantElement = node.targetTurn.assistantPreviews[assistantIndex]?.element;
+    const assistantElement = node.targetTurn.assistant?.element;
     if (!assistantElement) {
-      pendingNavigationRef.current = {
-        nodeIndex: node.index,
-        target: "assistant",
-        assistantIndex,
-      };
-      onRevealHistory();
+      revealNode(node, "assistant");
       return;
     }
     const containerRect = scrollEl.getBoundingClientRect();
@@ -514,7 +567,7 @@ export const ChatMinimap = memo(function ChatMinimap({
     );
     lockActiveNode(node.index);
     scrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-  }, [lockActiveNode, onRevealHistory, scrollContainer]);
+  }, [lockActiveNode, revealNode, scrollContainer]);
 
   const findNearestNode = useCallback((ratio: number): NodeInfo | null => {
     const { nodes, gap, fillsHeight } = nodeLayoutRef.current;
@@ -537,20 +590,13 @@ export const ChatMinimap = memo(function ChatMinimap({
 
   const scrollToHeading = useCallback((
     node: NodeInfo,
-    assistantIndex: number,
     headingIndex: number,
   ) => {
     const scrollEl = scrollContainer.current;
     if (!scrollEl) return;
-    const answerElement = node.targetTurn.assistantPreviews[assistantIndex]?.element;
+    const answerElement = node.targetTurn.assistant?.element;
     if (!answerElement) {
-      pendingNavigationRef.current = {
-        nodeIndex: node.index,
-        target: "heading",
-        assistantIndex,
-        headingIndex,
-      };
-      onRevealHistory();
+      revealNode(node, "heading", headingIndex);
       return;
     }
     const heading = answerElement.querySelectorAll<HTMLElement>("h1, h2, h3").item(headingIndex);
@@ -565,7 +611,7 @@ export const ChatMinimap = memo(function ChatMinimap({
     );
     lockActiveNode(node.index);
     scrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-  }, [lockActiveNode, onRevealHistory, scrollContainer]);
+  }, [lockActiveNode, revealNode, scrollContainer]);
 
   const cancelPreviewHide = useCallback(() => {
     if (!previewHideTimerRef.current) return;
@@ -672,21 +718,6 @@ export const ChatMinimap = memo(function ChatMinimap({
         overflow: "visible",
       }}
     >
-      {turnsBefore > 0 && (
-        <div
-          data-minimap-earlier=""
-          style={{
-            position: "absolute",
-            left: "50%",
-            top: 0,
-            height: MINIMAP_PADDING,
-            width: 1,
-            background: "repeating-linear-gradient(to bottom, var(--text-dim) 0 2px, transparent 2px 4px)",
-            transform: "translateX(-50%)",
-            zIndex: 0,
-          }}
-        />
-      )}
       <div
         style={{
           position: "absolute",
@@ -761,17 +792,6 @@ export const ChatMinimap = memo(function ChatMinimap({
           onMouseDown={(event) => event.stopPropagation()}
           onMouseMove={(event) => event.stopPropagation()}
         >
-          {turnsBefore > 0 && (
-            <button
-              type="button"
-              className={styles.earlier}
-              data-minimap-preview-earlier=""
-              // The chat's top sentinel pages the older history in.
-              onClick={() => scrollContainer.current?.scrollTo({ top: 0, behavior: "smooth" })}
-            >
-              {t("chatMinimap.earlierTurns", { count: turnsBefore })}
-            </button>
-          )}
           {allNodes.map((node) => {
             const isLocated = nearestNodeIndex === node.index;
             return (
@@ -785,61 +805,37 @@ export const ChatMinimap = memo(function ChatMinimap({
                 data-minimap-preview-index={node.index}
                 data-located={isLocated ? "true" : undefined}
               >
-                <span className={styles.number}>
-                  <span aria-hidden="true">
-                    {String(turnsBefore + node.index + 1).padStart(2, "0")}
-                  </span>
-                  {node.targetTurn.toolCount > 0 && (
-                    <span
-                      className={styles.toolBadge}
-                      role="img"
-                      title={t("chatMinimap.toolCalls", { count: node.targetTurn.toolCount })}
-                      aria-label={t("chatMinimap.toolCalls", { count: node.targetTurn.toolCount })}
-                    >
-                      {node.targetTurn.toolCount > 99 ? "99+" : node.targetTurn.toolCount}
-                    </span>
-                  )}
-                </span>
+                <PreviewTimestamp timestamp={node.targetTurn.timestamp} />
                 <div className={styles.content}>
-                  <button
-                    type="button"
-                    className={styles.user}
-                    data-minimap-preview-user={node.index}
-                    onClick={() => {
-                      scrollToNode(node, "smooth");
-                    }}
-                  >
-                    <span className={styles.userText}>
-                      {isHiddenCustomMessage(node.targetTurn.userMessage)
-                        ? t("chatMinimap.extensionTurn", { type: (node.targetTurn.userMessage as CustomMessage).customType })
-                        : getUserPreview(node.targetTurn.userMessage)}
-                    </span>
-                  </button>
-
-                  {node.targetTurn.assistantPreviews.map((assistant, assistantIndex) => (
-                    <div
-                      key={assistantIndex}
-                      className={styles.assistant}
+                  {node.targetTurn.userMessage && (
+                    <button
+                      type="button"
+                      className={styles.user}
+                      data-minimap-preview-user={node.index}
+                      onClick={() => scrollToNode(node, "smooth")}
                     >
+                      <span className={styles.userText}>{getUserPreview(node.targetTurn.userMessage)}</span>
+                    </button>
+                  )}
+                  {node.targetTurn.assistant && (
+                    <div className={styles.assistant}>
                       <button
                         type="button"
                         className={styles.assistantJump}
-                        data-minimap-preview-assistant={`${node.index}-${assistantIndex}`}
-                        onClick={() => scrollToAssistant(node, assistantIndex)}
+                        data-minimap-preview-assistant={`${node.index}-0`}
+                        onClick={() => scrollToAssistant(node)}
                         aria-label={t("chatMinimap.locateAssistant")}
                         title={t("chatMinimap.locateAssistant")}
                       >
                         A
                       </button>
                       <AssistantOutline
-                        markdown={assistant.markdown}
-                        onAnswerClick={() => scrollToAssistant(node, assistantIndex)}
-                        onHeadingClick={(headingIndex) => (
-                          scrollToHeading(node, assistantIndex, headingIndex)
-                        )}
+                        markdown={node.targetTurn.assistant.markdown}
+                        onAnswerClick={() => scrollToAssistant(node)}
+                        onHeadingClick={(headingIndex) => scrollToHeading(node, headingIndex)}
                       />
                     </div>
-                  ))}
+                  )}
                 </div>
               </div>
             );

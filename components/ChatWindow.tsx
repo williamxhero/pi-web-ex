@@ -30,7 +30,7 @@ import {
   hasAssistantAnswer,
   hasTurnRef,
   isHiddenCustomMessage,
-  splitFinalAssistantBlocks,
+  findFinalAssistantIndex,
   liveOutputPreview,
   LIVE_OUTPUT_PREVIEW_LINES,
   sumCost,
@@ -221,23 +221,6 @@ function NewSessionUpdateLink({
   );
 }
 
-function hasFinalAssistantAnswer(message: AgentMessage): boolean {
-  if (message.role !== "assistant") return false;
-  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
-    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
-  ));
-}
-
-function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
-  }
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
-  }
-  return -1;
-}
-
 function getUserInputText(message: AgentMessage): string | null {
   if (message.role !== "user") return null;
   if (typeof message.content === "string") {
@@ -364,7 +347,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   }, [toolbarFeed, onToolbarFeed]);
 
   const {
-    data, loading, error, hasConversation, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, earlierTurnCount, streamingStore,
+    data, loading, error, hasConversation, messages, activeToolResults, toolClocks, entryIds, messageKeys, liveUserEntryIds, historyCursor, hasEarlierMessages, streamingStore,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingCwd, canForkMissingCwd, modelScopeWarnings, isModelScopeActive, allModelList, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, chatOnly, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -426,7 +409,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // re-render StreamingReply alone.
   const isStreaming = useStreamingSelector(streamingStore, selectIsStreaming);
   const hasStreamingContent = useStreamingSelector(streamingStore, selectHasStreamingContent);
-  const getStreamingMessage = useCallback(() => streamingStore.getState().streamingMessage, [streamingStore]);
   const sessionBusy = agentRunning || bashRunning;
   // An extension's dialog, panel or claimed web card waits on the person. In pi's TUI it holds the
   // keys meanwhile, so Esc is its own (cancel, or a long-lived component's own use) and never
@@ -830,9 +812,28 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     return history.reverse();
   }, [messages]);
   const messageRefs = useMessageRefs(turnRefCount);
-  const revealHistoryForMinimap = useCallback(() => {
-    setVisibleCount((current) => Math.max(current, messages.length * 2));
-  }, [messages.length]);
+  const revealHistoryForMinimap = useCallback(async (entryId: string | undefined, signal: AbortSignal) => {
+    const sid = session?.id ?? sessionIdRef.current;
+    const history = searchHistoryRef.current;
+    if (!entryId || history.entryIds.includes(entryId)) {
+      setVisibleCount((current) => Math.max(current, history.entryIds.length * 2));
+      return true;
+    }
+    if (!sid || loadingOlderRef.current) return false;
+    loadingOlderRef.current = true;
+    try {
+      let cursor = history.hasEarlierMessages ? history.historyCursor : null;
+      while (cursor && !signal.aborted) {
+        const context = await loadOlderPage(sid, cursor, { signal });
+        if (!context || signal.aborted) return false;
+        if (context.entryIds.includes(entryId)) return true;
+        cursor = context.hasMore && context.oldestEntryId !== cursor ? context.oldestEntryId : null;
+      }
+      return false;
+    } finally {
+      loadingOlderRef.current = false;
+    }
+  }, [loadOlderPage, session?.id, sessionIdRef]);
 
   const isEmptyNew = isNew && messages.length === 0 && !isStreaming && !sessionBusy;
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
@@ -1424,11 +1425,14 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         {isMobile || pendingScrollRestore ? null : (
           <ChatMinimap
             messages={messages}
-            getStreamingMessage={getStreamingMessage}
+            openTail={canShowLiveTail && (sessionBusy || isStreaming)}
             scrollContainer={scrollContainerRef}
             messageRefs={messageRefs}
             onRevealHistory={revealHistoryForMinimap}
-            turnsBefore={earlierTurnCount}
+            entryIds={entryIds}
+            sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+            leafId={activeLeafId}
+            hasEarlierMessages={hasEarlierMessages}
             turnAnchors={turnAnchors}
           />
         )}

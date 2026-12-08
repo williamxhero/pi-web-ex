@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath, openSessionManager, buildSessionContext } from "@/lib/session-reader";
+import { buildConversationPreview } from "@/lib/conversation-preview";
 import { getLiveRpcSession } from "@/lib/rpc-manager";
 import { readStableLatestPage } from "@/lib/session-disk-snapshot";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
@@ -36,6 +37,12 @@ export async function GET(
     const branchLeafId = leafId ?? sm.getLeafId();
     const branchLeaf = branchLeafId ? sm.getEntry(branchLeafId) : undefined;
     if (leafId && !branchLeaf) return NextResponse.json({ error: "History branch is no longer available" }, { status: 409 });
+    if (url.searchParams.get("view") === "preview") {
+      const { messages, entryIds } = buildSessionContext(entries, branchLeafId, {
+        deferThinking: true, omitInlineImages: true,
+      });
+      return NextResponse.json({ rows: buildConversationPreview(messages, entryIds) });
+    }
     if (before) {
       let entry = branchLeaf;
       while (entry && entry.id !== before) entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;

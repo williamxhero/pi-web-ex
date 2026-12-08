@@ -1048,8 +1048,6 @@ export const koLocale: LocalePlugin = {
     "chat.tokensSaved": "{saved} 절감",
     "chatMinimap.earlierTurns": "이전 턴 {count}개 더 있음 · 클릭해 불러오기",
     "chatMinimap.locateAssistant": "해당 답변 위치로 이동",
-    "chatMinimap.toolCalls": "도구 호출 {count}회",
-    "chatMinimap.extensionTurn": "익스텐션({type})에서 시작된 턴",
     "chatMinimap.lockPreview": "미리보기 잠금: 마우스를 올려도 팝업 열지 않기",
     "chatMinimap.unlockPreview": "미리보기 잠금 해제",
     "i18n.close": "닫기",

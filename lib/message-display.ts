@@ -240,6 +240,20 @@ export function splitFinalAssistantBlocks(
   };
 }
 
+/** Select the reply shown at the end of a transcript turn. */
+export function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
+  for (let index = endIdx - 1; index > userIdx; index--) {
+    const message = messages[index];
+    if (message.role === "assistant" && splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
+      block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
+    ))) return index;
+  }
+  for (let index = endIdx - 1; index > userIdx; index--) {
+    if (messages[index]?.role === "assistant") return index;
+  }
+  return -1;
+}
+
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
   return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
 }
