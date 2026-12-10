@@ -1702,6 +1702,13 @@ pre, code {
 .compaction-row__time,
 .compaction-row__tokens { flex: none; white-space: nowrap; }
 .compaction-row__tokens { color: var(--text-muted); }
+@container (max-width: 400px) {
+  .process-step-toggle.compaction-row__toggle {
+    gap: 3px;
+    padding-inline: 3px;
+  }
+  .compaction-row__label { font-size: 10px; }
+}
 .markdown-compaction-message {
   line-height: 1.5;
 }
