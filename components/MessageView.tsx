@@ -199,6 +199,8 @@ interface Props {
   writtenFiles?: WrittenFile[];
   /** The whole turn's time, for a final answer with no process details to show it. */
   turnDurationMs?: number;
+  /** Marks the completed answer selected by ChatWindow for its final response bubble. */
+  finalAnswer?: boolean;
   /** Running tool calls' clocks, for the cards still waiting for their result message. */
   toolClocks?: ToolClocks;
   onCompact?: () => void;
@@ -271,12 +273,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, finalAnswer, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} finalAnswer={finalAnswer} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -318,6 +320,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.prevTimestamp === next.prevTimestamp
     && prev.writtenFiles === next.writtenFiles
     && prev.turnDurationMs === next.turnDurationMs
+    && prev.finalAnswer === next.finalAnswer
     && prev.sessionId === next.sessionId
     && prev.onCompact === next.onCompact
     && prev.isCompacting === next.isCompacting
@@ -626,6 +629,7 @@ function AssistantMessageView({
   searchBlock,
   writtenFiles,
   turnDurationMs,
+  finalAnswer,
   onCompact,
   isCompacting,
   compactError,
@@ -650,6 +654,7 @@ function AssistantMessageView({
   searchBlock?: AssistantContentBlock;
   writtenFiles?: WrittenFile[];
   turnDurationMs?: number;
+  finalAnswer?: boolean;
   onCompact?: () => void;
   isCompacting?: boolean;
   compactError?: string | null;
@@ -778,12 +783,16 @@ function AssistantMessageView({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      {!hideAssistantHeader && <AssistantMessageHeader
+      {!hideAssistantHeader && !finalAnswer && <AssistantMessageHeader
         modelName={message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : undefined}
         estimatedTokens={isStreaming ? Math.round(estimatedTokens) : 0}
         tps={isStreaming ? tps : null}
       />}
 
+      <div
+        data-assistant-answer-bubble={finalAnswer || undefined}
+        style={finalAnswer ? { background: "var(--assistant-bg)", borderRadius: 12, padding: "12px 14px" } : undefined}
+      >
       <div style={{ display: "flex", flexDirection: "column", gap: inProcess ? 2 : 8 }}>
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
@@ -864,12 +873,15 @@ function AssistantMessageView({
       <div style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
       }}>
-        {stats.length > 0 && !isStreaming && (
-          // One item per count: a single space at 11px ran them together. The
-          // spaces stay in the text for copying; the flex gap draws the room.
-          <div style={{ display: "flex", flexWrap: "wrap", columnGap: 7, fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>
+        {((finalAnswer && (message.provider || message.model)) || stats.length > 0) && !isStreaming && (
+          // Keep the actual final-response model and its own usage together in
+          // one horizontally scrollable line, even when the footer is narrow.
+          <div data-answer-metrics={finalAnswer || undefined} style={{ display: "flex", flexWrap: "nowrap", columnGap: 7, fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", minWidth: 0, overflowX: "auto", whiteSpace: "nowrap" }}>
+            {finalAnswer && (message.provider || message.model) && (
+              <span>{message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : message.model ?? message.provider}</span>
+            )}
             {stats.map((part, index) => (
-              <Fragment key={index}>{index > 0 && " "}<UsagePart part={part} /></Fragment>
+              <Fragment key={index}>{(index > 0 || (finalAnswer && (message.provider || message.model))) && " "}<UsagePart part={part} /></Fragment>
             ))}
           </div>
         )}
@@ -908,6 +920,7 @@ function AssistantMessageView({
         {time && !isStreaming && (
           <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto", whiteSpace: "nowrap" }}>{time}</span>
         )}
+      </div>
       </div>
     </div>
   );
