@@ -250,7 +250,10 @@ await withAcceptanceCleanup(async () => {
   for (const [id, prompt, replies] of cases) {
     const timestamp = '2026-08-23T00:00:00.000Z';
     const user = { role: 'user', content: prompt, timestamp: Date.parse(timestamp) };
-    const messages = [user, ...replies.map((reply) => ({ role: 'assistant', provider: 'fixture', model: 'process', timestamp: Date.parse(timestamp), stopReason: 'stop', ...reply }))];
+    const messages = [user, ...replies.map((reply) => ({
+      role: 'assistant', provider: 'fixture', model: 'process', timestamp: Date.parse(timestamp),
+      stopReason: 'stop', usage: usage(0, 0, 0, 0, 0), ...reply,
+    }))];
     const entries = [{ type: 'session', version: 3, id: `turn-${id}`, cwd: project, timestamp },
       ...messages.map((message, index) => {
         const link = { id: `e${index}`, parentId: index ? `e${index - 1}` : null, timestamp };
@@ -392,6 +395,7 @@ await withAcceptanceCleanup(async () => {
     await expect(summary).toHaveAttribute('aria-expanded', 'true');
     await activate(summary);
     await expect(summaryBody).toHaveCount(0);
+    await activate(group);
     await open('standalone-summary', 'Answer before manual compaction');
     await expect(group).toHaveCount(0);
     await expect(transcript.locator('.compaction-row__tokens')).toHaveCount(0);
@@ -414,12 +418,12 @@ await withAcceptanceCleanup(async () => {
     if (!mobile) {
       for (const phrase of ['Compaction kept the important details', 'changed.txt', 'Child finished independently']) {
         const toggle = page.getByRole('button', { name: 'Search conversations', exact: true });
-        await toggle.click();
+        if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
         await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill(`"${phrase}"`);
         await page.getByRole('button', { name: new RegExp(`(Compaction between tools|Parent question).*${phrase}`) }).click();
-        const hit = transcript.locator('[data-search-target]').filter({ hasText: phrase });
-        await expect(hit).toBeInViewport();
-        if (phrase === 'changed.txt') await expect(hit.getByText(phrase, { exact: true })).toBeVisible();
+        const hit = transcript.getByText(phrase === 'Compaction kept the important details' ? `${phrase}.` : phrase, { exact: true });
+        const detail = hit.and(transcript.locator('.process-step-body *, .markdown-custom-message *'));
+        await expect(detail).toBeInViewport();
       }
     }
     mark(`PASS ${width}px ${theme}: reply metrics, text/image bubbles, compaction layout and persistence, parent notifications and follow-up`);
