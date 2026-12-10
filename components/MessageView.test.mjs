@@ -1203,10 +1203,10 @@ test("collapses the compaction summary to its title and token count, as pi's TUI
 
   assert.match(html, /<button class="process-step-toggle compaction-row__toggle" type="button" aria-expanded="false" title="Expand"/);
   assert.match(html, /Conversation compacted/);
-  assert.ok(html.includes(`Compacted from ${(511337).toLocaleString()} tokens`));
-  assert.match(html, /<span[^>]*>compaction<\/span>.*compaction-row__time.*Conversation compacted.*Compacted from 511,337 tokens.*<\/button>/s);
+  assert.ok(html.includes(`From ${(511337).toLocaleString()} tokens`));
+  assert.match(html, /<span[^>]*>compaction<\/span>.*compaction-row__time.*Conversation compacted.*From 511,337 tokens.*<\/button>/s);
   assert.doesNotMatch(html, /Ship the parser fix|following summary|File context|lib\/read\.ts|lib\/changed\.ts/);
-  assert.doesNotMatch(renderMessage({ ...message, details: undefined }), /Compacted from/);
+  assert.doesNotMatch(renderMessage({ ...message, details: undefined }), /compaction-row__tokens/);
   assert.doesNotMatch(renderMessage({ ...message, timestamp: undefined }), /compaction-row__time/);
 
   // What the toggle reveals.

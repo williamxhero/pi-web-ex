@@ -1688,6 +1688,10 @@ pre, code {
   border-radius: 12px;
 }
 
+.compaction-row__toggle {
+  gap: 5px;
+  font-size: calc(11px + var(--chat-font-size-offset, 0px));
+}
 .compaction-row__label {
   color: var(--text);
   font-family: var(--font-mono);

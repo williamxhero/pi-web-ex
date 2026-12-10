@@ -1954,7 +1954,9 @@ function CompactionMessageView({ message, disclosure }: { message: CustomMessage
   const [expanded, setExpanded] = useProcessDisclosure(disclosure);
   const summary = getMessageText(message.content);
   const date = formatTime(message.timestamp);
-  const time = date ? new Date(message.timestamp!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
+  const time = message.timestamp
+    ? new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    : undefined;
   const tokensBefore = (message.details as { tokensBefore?: unknown } | undefined)?.tokensBefore;
   // pi's notices.compactionCosts (#1265): what the compaction billed, in its card.
   const costNotice = getTranscriptNotices(message).find((notice) => notice.kind === "summary_cost" && notice.source === "compaction");
@@ -1977,14 +1979,14 @@ function CompactionMessageView({ message, disclosure }: { message: CustomMessage
         <ProcessStepChevron expanded={expanded} />
       </button>
       {expanded && (
-          <div className="process-step-body" data-search-target={disclosure.reveal || undefined}>
-            {costNotice && (
-              <div style={{ marginBottom: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
-                {transcriptNoticeText(t, costNotice)}
-              </div>
-            )}
-            <CompactionSummaryDetails summary={summary} revealFiles={disclosure.reveal} />
-          </div>
+        <div className="process-step-body" data-search-target={disclosure.reveal || undefined}>
+          {costNotice && (
+            <div style={{ marginBottom: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
+              {transcriptNoticeText(t, costNotice)}
+            </div>
+          )}
+          <CompactionSummaryDetails summary={summary} revealFiles={disclosure.reveal} />
+        </div>
       )}
     </div>
   );

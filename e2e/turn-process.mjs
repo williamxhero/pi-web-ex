@@ -375,8 +375,12 @@ await withAcceptanceCleanup(async () => {
     await expect(group).toContainText('3 messages');
     await activate(group);
     const summary = group.locator('..').locator('.compaction-row__toggle');
-    await expect(summary).toContainText(/compaction.*08:00\s*AM.*Conversation compacted.*511,337/);
+    await expect(summary).toContainText(/compaction.*08:00.*Conversation compacted.*511,337/);
     await checkRow(summary, ['.compaction-row__label', '.compaction-row__time', '.process-step-preview', '.compaction-row__tokens']);
+    for (const part of ['.process-step-preview', '.compaction-row__tokens']) {
+      const dimensions = await summary.locator(part).evaluate((el) => ({ width: el.clientWidth, scrollWidth: el.scrollWidth }));
+      assert.ok(dimensions.width >= dimensions.scrollWidth, `${width}px ${part}: ${JSON.stringify(dimensions)}`);
+    }
     await page.screenshot({ path: join(work, `history-compaction-${width}.png`) });
     if (mobile) await summary.tap(); else await summary.press('Enter');
     const summaryBody = summary.locator('..').locator('.process-step-body');
@@ -390,7 +394,7 @@ await withAcceptanceCleanup(async () => {
     await expect(summaryBody).toHaveCount(0);
     await open('standalone-summary', 'Answer before manual compaction');
     await expect(group).toHaveCount(0);
-    await expect(transcript.locator('.compaction-row__toggle')).not.toContainText('Compacted from');
+    await expect(transcript.locator('.compaction-row__tokens')).toHaveCount(0);
 
     await open('notification', 'Parent answer before child completion');
     await expect(transcript.getByText('Parent picked up the notification', { exact: true })).toBeVisible();
@@ -411,7 +415,7 @@ await withAcceptanceCleanup(async () => {
       for (const phrase of ['Compaction kept the important details', 'changed.txt', 'Child finished independently']) {
         const toggle = page.getByRole('button', { name: 'Search conversations', exact: true });
         await toggle.click();
-        await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill(phrase);
+        await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill(`"${phrase}"`);
         await page.getByRole('button', { name: new RegExp(`(Compaction between tools|Parent question).*${phrase}`) }).click();
         const hit = transcript.locator('[data-search-target]').filter({ hasText: phrase });
         await expect(hit).toBeInViewport();

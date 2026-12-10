@@ -1928,7 +1928,7 @@ export const enMessages = {
   "i18n.noOutput": "(no output)",
   "i18n.noSummary": "(no summary)",
   "i18n.conversationCompacted": "Conversation compacted",
-  "i18n.compactedFromTokens": "Compacted from {tokens} tokens",
+  "i18n.compactedFromTokens": "From {tokens} tokens",
   "i18n.fileContext": "File context: {details}",
   "i18n.readFiles": "Read files",
   "i18n.modifiedFiles": "Modified files",
