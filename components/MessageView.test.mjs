@@ -1172,15 +1172,20 @@ test("collapses the compaction summary to its title and token count, as pi's TUI
     content: summary,
     timestamp: "2025-01-02T03:04:05.000Z",
     display: true,
-    details: { tokensBefore: 123456, firstKeptEntryId: "kept0001" },
+    details: { tokensBefore: 511337, firstKeptEntryId: "kept0001" },
   };
   const html = renderMessage(message);
 
-  assert.match(html, /<button type="button" aria-expanded="false" title="Expand"/);
+  assert.match(html, /<button class="compaction-row__toggle" type="button" aria-expanded="false" title="Expand"/);
   assert.match(html, /Conversation compacted/);
-  assert.ok(html.includes(`Compacted from ${(123456).toLocaleString()} tokens`));
-  assert.match(html, /compaction-row/);
+  assert.ok(html.includes(`Compacted from ${(511337).toLocaleString()} tokens`));
+  assert.match(html, /class="compaction-row__line"/);
   assert.match(html, /2025年1月2日 上午11:04/);
+  assert.match(html, /<span[^>]*>compaction<\/span>.*2025年1月2日 上午11:04.*Conversation compacted.*Compacted from 511,337 tokens/s);
+  assert.doesNotMatch(html, /border:1px solid var\(--border\)|padding:11px 13px 12px/);
+  const compactionCss = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(compactionCss, /\.compaction-row__line\s*\{[^}]*display:\s*flex/s);
+  assert.match(compactionCss, /\.compaction-row__metadata\s*\{[^}]*display:\s*flex/s);
   assert.doesNotMatch(html, /Ship the parser fix|following summary|File context|lib\/read\.ts|lib\/changed\.ts/);
   assert.doesNotMatch(renderMessage({ ...message, details: undefined }), /Compacted from/);
 

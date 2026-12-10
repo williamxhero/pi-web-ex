@@ -1681,6 +1681,44 @@ pre, code {
 }
 
 .compaction-row { margin-bottom: 16px; }
+.compaction-row__line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--text-muted);
+  font-size: calc(12px + var(--chat-font-size-offset, 0px));
+  line-height: 1.5;
+}
+.compaction-row__label {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+}
+.compaction-row__time { color: var(--text-dim); font-size: 10px; }
+.compaction-row__toggle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.compaction-row__metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.compaction-row__title { font-weight: 650; }
+.compaction-row__tokens { color: var(--text-muted); }
+.compaction-row__details { margin-top: 8px; }
 .markdown-compaction-message {
   line-height: 1.5;
 }
