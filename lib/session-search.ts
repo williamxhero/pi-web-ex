@@ -7,6 +7,7 @@ import type { SessionInfo } from "./types";
 // it with Node's type stripping alone. Canonical definitions: session-family.ts.
 const SIDE_BOUNDARY_MESSAGE_TYPE = "pi-web:side-boundary";
 const SIDE_SESSION_NAME = "Side chat";
+const SUBAGENT_NOTIFICATION_TYPES = new Set(["pi-web:subagent-notification", "subagent-notification"]);
 
 const MAX_FILES = 500;
 const MAX_RESULTS = 30;
@@ -223,8 +224,11 @@ async function* readSessionMessages(path: string, signal: AbortSignal, deadline:
         continue;
       }
       if (!flags.pastBoundary) continue;
-      if (entry?.type !== "message" || !["user", "assistant"].includes(entry.message?.role)) continue;
-      const blocks = textBlocks(entry.message.content);
+      let content: unknown;
+      if (entry?.type === "compaction") content = entry.summary;
+      else if (entry?.type === "custom_message" && entry.display && SUBAGENT_NOTIFICATION_TYPES.has(entry.customType)) content = entry.content;
+      else if (entry?.type === "message" && ["user", "assistant"].includes(entry.message?.role)) content = entry.message.content;
+      const blocks = textBlocks(content);
       if (!blocks.length) continue;
       yield { ...(typeof entry.id === "string" ? { entryId: entry.id } : {}), blocks };
     }

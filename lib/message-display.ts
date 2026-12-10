@@ -82,17 +82,21 @@ export interface TurnAnchorMessage {
 }
 
 /**
- * The turn anchors that need no context: a user message, the compaction summary,
- * and a background subagent completion, pi-web's own and @tintinweb/pi-subagents'
- * (which opens a turn only when a later reply shows that it triggered one).
- * getTurnAnchors() adds the extension
- * messages that started a run of their own, which only the order shows.
+ * The turn anchors that need no context: a user message and the compaction summary.
+ * getTurnAnchors() adds extensions that started a run of their own.
  */
 export function isMessageGroupAnchor(message: TurnAnchorMessage): boolean {
   return message.role === "user"
-    || (message.role === "custom" && !isHiddenCustomMessage(message) && (
-      message.customType === "compaction"
-    ));
+    || (message.role === "custom" && !isHiddenCustomMessage(message) && message.customType === "compaction");
+}
+
+function isSubagentNotification(message: TurnAnchorMessage): boolean {
+  return message.role === "custom"
+    && (message.customType === "pi-web:subagent-notification" || message.customType === "subagent-notification");
+}
+
+export function isVisibleSubagentNotification(message: TurnAnchorMessage | undefined): boolean {
+  return Boolean(message && isSubagentNotification(message) && !isHiddenCustomMessage(message));
 }
 
 /** A reply its run ended on: a later reply came from a new run. */
@@ -128,18 +132,13 @@ export function getTurnAnchors(
   options: { openTail?: boolean } = {},
 ): boolean[] {
   const anchors = messages.map(isMessageGroupAnchor);
-  // Completion notifications join the preceding run unless a later assistant reply
-  // proves that this notification triggered a distinct follow-up turn.
-  for (let idx = 0; idx < messages.length; idx++) {
-    const message = messages[idx];
-    if (message.role !== "custom" || (message.customType !== "pi-web:subagent-notification" && message.customType !== "subagent-notification") || isHiddenCustomMessage(message)) continue;
-    let previous = idx - 1;
-    while (previous >= 0 && !isConversationMessage(messages[previous])) previous--;
-    let next = idx + 1;
-    while (next < messages.length && !isConversationMessage(messages[next])) next++;
-    if (endsRun(messages[previous]) && (messages[next]?.role === "assistant" || (next === messages.length && options.openTail))) {
-      anchors[idx] = true;
-    }
+  let previousReply: TurnAnchorMessage | undefined;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    // A tool reply still has a continuation to make. A summary saved during
+    // that turn is a step of it. A summary after a settled answer stays separate.
+    if (message.customType === "compaction" && previousReply?.stopReason === "toolUse") anchors[i] = false;
+    if (anchors[i] || message.role === "assistant") previousReply = message;
   }
   for (let start = 0; start < messages.length;) {
     if (isConversationMessage(messages[start])) {
@@ -158,10 +157,7 @@ export function getTurnAnchors(
           if (anchor !== -1) break;
           continue;
         }
-        if (isHiddenCustomMessage(messages[idx]) && (
-          messages[idx].customType === "pi-web:subagent-notification"
-          || messages[idx].customType === "subagent-notification"
-        )) continue;
+        if (isSubagentNotification(messages[idx])) continue;
         if (anchor === -1) anchor = idx;
         if (!isHiddenCustomMessage(messages[idx])) {
           anchor = idx;
@@ -169,6 +165,22 @@ export function getTurnAnchors(
         }
       }
       if (anchor !== -1) anchors[anchor] = true;
+    }
+    start = end;
+  }
+  // A child completion stays with its parent in the transcript. When a new
+  // reply follows a stopped parent, it can mark that reply's turn boundary.
+  // An explicit anchor or a normal extension trigger already separates the turns.
+  for (let start = 1; start < messages.length; start++) {
+    if (!endsRun(messages[start - 1])) continue;
+    let end = start;
+    let notification = -1;
+    while (end < messages.length && !anchors[end] && messages[end].role !== "assistant") {
+      if (notification === -1 && isVisibleSubagentNotification(messages[end])) notification = end;
+      end++;
+    }
+    if (notification !== -1 && (messages[end]?.role === "assistant" || (end === messages.length && options.openTail))) {
+      anchors[notification] = true;
     }
     start = end;
   }

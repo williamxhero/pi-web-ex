@@ -179,6 +179,7 @@ interface Props {
   onOpenSubagent?: (sessionId: string, label: string) => void;
   entryId?: string;
   searchBlock?: AssistantContentBlock;
+  revealCustom?: boolean;
   /** `message` as the composer takes it back: pi's /fork puts the forked message in the editor. */
   onFork?: (entryId: string, message: UserMessage) => void;
   /** The entry "New session" forks from while `entryId` is unknown: a user message sent during the run (#1746). */
@@ -201,6 +202,8 @@ interface Props {
   turnDurationMs?: number;
   /** Marks the completed answer selected by ChatWindow for its final response bubble. */
   finalAnswer?: boolean;
+  /** Put a completed reply's own model and usage on its first process step. */
+  showReplyMetrics?: boolean;
   /** Running tool calls' clocks, for the cards still waiting for their result message. */
   toolClocks?: ToolClocks;
   onCompact?: () => void;
@@ -273,22 +276,23 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, finalAnswer, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, showReplyMetrics, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, revealCustom, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, finalAnswer, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} finalAnswer={finalAnswer} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} showReplyMetrics={showReplyMetrics} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} finalAnswer={finalAnswer} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
     return null;
   }
   if (message.role === "custom") {
-    if ((message as CustomMessage).customType === "compaction") {
-      return <CompactionMessageView message={message as CustomMessage} />;
+    const disclosure = { sessionId, entryId, pendingId: processMessageKey, part: "custom", reveal: revealCustom };
+    if (message.customType === "compaction") {
+      return <CompactionMessageView message={message} disclosure={disclosure} />;
     }
-    return <CustomMessageView message={message as CustomMessage} inProcess={inProcess} disclosure={inProcess ? { sessionId, entryId, pendingId: processMessageKey, part: "custom" } : undefined} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
+    return <CustomMessageView message={message} inProcess={inProcess} disclosure={disclosure} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
   }
   if (message.role === "bashExecution") {
     return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
@@ -301,6 +305,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.processMessageKey === next.processMessageKey
     && prev.currentProcessBlock === next.currentProcessBlock
     && prev.hideAssistantHeader === next.hideAssistantHeader
+    && prev.showReplyMetrics === next.showReplyMetrics
     && prev.toolsNotRun === next.toolsNotRun
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
@@ -310,6 +315,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.onOpenSubagent === next.onOpenSubagent
     && prev.entryId === next.entryId
     && prev.searchBlock === next.searchBlock
+    && prev.revealCustom === next.revealCustom
     && prev.onFork === next.onFork
     && prev.forkEntryId === next.forkEntryId
     && prev.forking === next.forking
@@ -615,6 +621,7 @@ function AssistantMessageView({
   processMessageKey,
   currentProcessBlock,
   hideAssistantHeader,
+  showReplyMetrics,
   toolsNotRun,
   toolResults,
   toolClocks,
@@ -640,6 +647,7 @@ function AssistantMessageView({
   processMessageKey?: string;
   currentProcessBlock?: AssistantContentBlock;
   hideAssistantHeader?: boolean;
+  showReplyMetrics?: boolean;
   toolsNotRun?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   toolClocks?: ToolClocks;
@@ -712,7 +720,13 @@ function AssistantMessageView({
     .map((b) => b.text)
     .join("\n");
 
-  const stats = message.usage ? formatUsage(message.usage) : [];
+  const modelName = message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : message.model;
+  const metricsBlock = inProcess && showReplyMetrics && !isStreaming
+    ? blocks.find((block) => block !== currentProcessBlock && (block.type !== "image" || imageSrc(block)))
+    : undefined;
+  const usageStats = message.usage ? formatUsage(message.usage) : [];
+  const processMetrics = metricsBlock ? { model: modelName, stats: usageStats } : undefined;
+  const stats = metricsBlock ? [] : usageStats;
   // A stop leads the line it ended on: "Stopped · ↑1.2k ↓567 · 12s".
   if (aborted) stats.unshift({ text: t("chat.operationAborted") }, ...(stats.length > 0 ? [{ text: "·" }] : []));
   if (turnDurationMs !== undefined) {
@@ -783,21 +797,20 @@ function AssistantMessageView({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      {!hideAssistantHeader && !finalAnswer && <AssistantMessageHeader
-        modelName={message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : undefined}
+      {!hideAssistantHeader && !inProcess && !finalAnswer && <AssistantMessageHeader
+        modelName={modelName}
         estimatedTokens={isStreaming ? Math.round(estimatedTokens) : 0}
         tps={isStreaming ? tps : null}
       />}
 
       <div
         data-assistant-answer-bubble={finalAnswer || undefined}
-        style={finalAnswer ? { background: "var(--assistant-bg)", borderRadius: 12, padding: "12px 14px" } : undefined}
       >
       <div style={{ display: "flex", flexDirection: "column", gap: inProcess ? 2 : 8 }}>
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={toolsNotRun || aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} processMetrics={block === metricsBlock ? processMetrics : undefined} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={toolsNotRun || aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -873,15 +886,15 @@ function AssistantMessageView({
       <div style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
       }}>
-        {((finalAnswer && (message.provider || message.model)) || stats.length > 0) && !isStreaming && (
+        {((finalAnswer && modelName) || stats.length > 0) && !isStreaming && (
           // Keep the actual final-response model and its own usage together in
           // one horizontally scrollable line, even when the footer is narrow.
           <div data-answer-metrics={finalAnswer || undefined} style={{ display: "flex", flexWrap: "nowrap", columnGap: 7, fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", minWidth: 0, overflowX: "auto", whiteSpace: "nowrap" }}>
-            {finalAnswer && (message.provider || message.model) && (
-              <span>{message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : message.model ?? message.provider}</span>
+            {finalAnswer && modelName && (
+              <span>{modelName}</span>
             )}
             {stats.map((part, index) => (
-              <Fragment key={index}>{(index > 0 || (finalAnswer && (message.provider || message.model))) && " "}<UsagePart part={part} /></Fragment>
+              <Fragment key={index}>{(index > 0 || (finalAnswer && modelName)) && " "}<UsagePart part={part} /></Fragment>
             ))}
           </div>
         )}
@@ -918,7 +931,7 @@ function AssistantMessageView({
           </button>
         )}
         {time && !isStreaming && (
-          <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto", whiteSpace: "nowrap" }}>{time}</span>
+          <span data-answer-time={finalAnswer || undefined} style={{ flexShrink: 0, fontSize: 10, color: "var(--text-dim)", marginLeft: "auto", whiteSpace: "nowrap" }}>{time}</span>
         )}
       </div>
       </div>
@@ -928,41 +941,55 @@ function AssistantMessageView({
 
 type ProcessDisclosure = Parameters<typeof useProcessDisclosure>[0];
 
-function BlockView({ block, inProcess, processMessageKey, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; processMessageKey?: string; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, inProcess, processMessageKey, processMetrics, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; processMessageKey?: string; processMetrics?: { model?: string; stats: StatPart[] }; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   const { t } = useI18n();
   const disclosure = inProcess ? { sessionId, entryId, pendingId: processMessageKey, part: `block:${blockIndex}` } : undefined;
   if (block.type === "text") {
     const text = <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
     return inProcess && !currentProcess
-      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
+      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
       : text;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} processMetrics={processMetrics} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} inProcess={inProcess} processMetrics={processMetrics} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
   const src = imageSrc(block);
   if (!src) return null;
   const image = <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
-  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
+  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
 }
 
-function ProcessStep({ label, preview, reveal, disclosure, children }: { label: string; preview?: string; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
+function ProcessStep({ label, preview, metrics, reveal, disclosure, children }: { label: string; preview?: string; metrics?: { model?: string; stats: StatPart[] }; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
   const [expanded, setOpen] = useProcessDisclosure({ ...disclosure, reveal });
   return (
     <div className="process-step">
       <button className="process-step-toggle" type="button" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
         <span>{label}</span>
         {preview && <span className="process-step-preview">{preview}</span>}
+        {metrics && <InlineProcessStepMetrics metrics={metrics} />}
         <ProcessStepChevron expanded={expanded} />
       </button>
-      {expanded && <div className="process-step-body">{children}</div>}
+      {expanded && <div className="process-step-body">
+        {metrics && <InlineProcessStepMetrics metrics={metrics} details />}
+        {children}
+      </div>}
     </div>
+  );
+}
+
+function InlineProcessStepMetrics({ metrics, details }: { metrics: { model?: string; stats: StatPart[] }; details?: boolean }) {
+  if (!metrics.model && metrics.stats.length === 0) return null;
+  return (
+    <span className={details ? "process-step-metrics process-step-details-metrics" : "process-step-metrics"} data-process-step-metrics={details ? undefined : true}>
+      {metrics.model && <span className="process-step-model" title={metrics.model}>{metrics.model}</span>}
+      {metrics.stats.map((part, index) => <span key={index}><UsagePart part={part} /></span>)}
+    </span>
   );
 }
 
@@ -1001,13 +1028,14 @@ function ThinkingText({ text: rawText }: { text: string }) {
   return pieces.map((piece, index) => <div key={index}>{piece.text}</div>);
 }
 
-export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, reveal, duration, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, reveal, duration, processMetrics, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
   inProcess?: boolean;
   disclosure?: ProcessDisclosure;
   currentProcess?: boolean;
   reveal?: boolean;
   duration?: number;
+  processMetrics?: { model?: string; stats: StatPart[] };
   sessionId?: string;
   entryId?: string;
   blockIndex: number;
@@ -1077,9 +1105,11 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
           <span>{t("i18n.thinking")}</span>
           {preview && <span className="process-step-preview">{preview}</span>}
           {duration !== undefined && <span className="process-step-metric">{duration}s</span>}
+          {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} />}
           <ProcessStepChevron expanded={expanded} />
         </button>
         {expanded && <div className="process-step-body process-step-thinking" data-search-target={reveal || undefined}>
+          {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} details />}
           {loading ? t("i18n.loadingThinking") : error ?? <ThinkingText text={(block.deferred ? content : block.thinking) ?? ""} />}
         </div>}
       </div>
@@ -1189,7 +1219,7 @@ export function ToolClockTime({ clock, className }: { clock: ToolClock; classNam
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; disclosure?: ProcessDisclosure; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; processMetrics?: { model?: string; stats: StatPart[] }; disclosure?: ProcessDisclosure; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
@@ -1322,6 +1352,7 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
           {inProcess && (isError || didNotRun) ? <span className="process-step-failed">{t(didNotRun ? "chat.processToolNotRun" : "chat.processToolFailed")}</span> : null}
           {inProcess && isRunning && <span className="process-step-metric">{t("chat.processToolRunning")}</span>}
           {inProcess && !isRunning && !isError && result && <span className="process-step-metric">{t("chat.processToolDone")}</span>}
+          {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} />}
           {codemodeCallCount > 0 && (
             <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
               {codemodeCallCount === 1 ? t("codemode.callCountOne") : t("codemode.callCount", { count: codemodeCallCount })}
@@ -1337,6 +1368,8 @@ function ToolCallBlock({ block, inProcess, disclosure, currentProcess, reveal, r
         </button>}
         {subagent && onOpenSubagent && <OpenSubagentButton subagent={subagent} onOpenSubagent={onOpenSubagent} />}
       </div>
+
+      {expanded && processMetrics && <InlineProcessStepMetrics metrics={processMetrics} details />}
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
       {showWebCard && expanded && (
@@ -1915,43 +1948,36 @@ function PairedResult({ text, isEmpty, isError }: {
   );
 }
 
-function CompactionMessageView({ message }: { message: CustomMessage }) {
+function CompactionMessageView({ message, disclosure }: { message: CustomMessage; disclosure: ProcessDisclosure }) {
   const { t } = useI18n();
   // Collapsed by default, as in pi's TUI: a summary can run to pages.
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useProcessDisclosure(disclosure);
   const summary = getMessageText(message.content);
-  const time = formatTime(message.timestamp);
+  const date = formatTime(message.timestamp);
+  const time = date ? new Date(message.timestamp!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
   const tokensBefore = (message.details as { tokensBefore?: unknown } | undefined)?.tokensBefore;
   // pi's notices.compactionCosts (#1265): what the compaction billed, in its card.
   const costNotice = getTranscriptNotices(message).find((notice) => notice.kind === "summary_cost" && notice.source === "compaction");
 
   return (
-    <div className="compaction-row">
-      <div className="compaction-row__line">
+    <div className="process-step compaction-row" data-entry-id={disclosure.entryId}>
+      <button
+        className="process-step-toggle compaction-row__toggle"
+        type="button"
+        aria-expanded={expanded}
+        title={expanded ? t("i18n.collapse") : t("i18n.expand")}
+        onClick={() => setExpanded(!expanded)}
+      >
         <span className="compaction-row__label">compaction</span>
-        {time && <span className="compaction-row__time">{time}</span>}
-        <button
-            className="compaction-row__toggle"
-            type="button"
-            aria-expanded={expanded}
-            title={expanded ? t("i18n.collapse") : t("i18n.expand")}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginTop: 4, color: "var(--text-muted)", transform: expanded ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
-              <polyline points="4 2.5 7.5 6 4 9.5" />
-            </svg>
-            <span className="compaction-row__metadata">
-                <span className="compaction-row__title">{t("i18n.conversationCompacted")}</span>
-                {typeof tokensBefore === "number" && Number.isFinite(tokensBefore) && (
-                  <span className="compaction-row__tokens">
-                    {t("i18n.compactedFromTokens", { tokens: tokensBefore.toLocaleString() })}
-                  </span>
-                )}
-            </span>
-          </button>
-        </div>
-        {expanded && (
-          <div className="compaction-row__details">
+        {time && <span className="compaction-row__time" title={date ?? undefined}>{time}</span>}
+        <span className="process-step-preview">{t("i18n.conversationCompacted")}</span>
+        {typeof tokensBefore === "number" && Number.isFinite(tokensBefore) && (
+          <span className="compaction-row__tokens">{t("i18n.compactedFromTokens", { tokens: tokensBefore.toLocaleString() })}</span>
+        )}
+        <ProcessStepChevron expanded={expanded} />
+      </button>
+      {expanded && (
+          <div className="process-step-body" data-search-target={disclosure.reveal || undefined}>
             {costNotice && (
               <div style={{ marginBottom: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
                 {transcriptNoticeText(t, costNotice)}
@@ -1959,7 +1985,7 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
             )}
             <CompactionSummaryDetails summary={summary} />
           </div>
-        )}
+      )}
     </div>
   );
 }
@@ -2036,11 +2062,12 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
   };
 
   return (
-    <div style={{ marginBottom: 16 }}>
+    <div data-entry-id={disclosure?.entryId} style={{ marginBottom: inProcess ? 0 : 16 }}>
       <div
         style={{
-          border: "1px solid var(--border)",
-          borderRadius: 8,
+          border: inProcess ? undefined : "1px solid var(--border)",
+          borderBottom: inProcess ? "1px solid var(--border)" : undefined,
+          borderRadius: inProcess ? undefined : 8,
           overflow: "hidden",
           background: "var(--bg)",
         }}
@@ -2096,7 +2123,7 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
 
         {contentExpanded && (
           <>
-            <div style={{ padding: "6px 9px" }}>
+            <div data-search-target={disclosure?.reveal || undefined} style={{ padding: "6px 9px" }}>
               {images.length > 0 && (
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: text ? 8 : 0 }}>
                   {images.map((img, i) => {

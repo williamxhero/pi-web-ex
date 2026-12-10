@@ -1,5 +1,6 @@
 .process-step {
   min-width: 0;
+  container-type: inline-size;
   border-bottom: 1px solid var(--border);
 }
 
@@ -52,6 +53,67 @@
 
 .process-step-toggle > .process-step-chevron {
   margin-inline-start: auto;
+}
+
+.process-step-metrics {
+  display: flex;
+  align-items: center;
+  max-inline-size: 55%;
+  min-width: 0;
+  margin-inline-start: auto;
+  color: var(--text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.process-step-metrics > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex: none;
+}
+
+.process-step-metrics > span + span::before {
+  content: "";
+  height: 0.8em;
+  margin-inline: 0.55em;
+  border-inline-start: 1px solid var(--border);
+}
+
+.process-step-metrics > .process-step-model {
+  display: block;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.process-step-toggle > .process-step-metrics ~ .process-step-chevron {
+  margin-inline-start: 0;
+}
+
+.process-step-details-metrics {
+  display: none;
+}
+
+@container (max-width: 480px) {
+  .process-step-toggle > .process-step-metrics {
+    display: none;
+  }
+
+  .process-step-toggle > .process-step-metrics ~ .process-step-chevron {
+    margin-inline-start: auto;
+  }
+
+  .process-step-details-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    max-inline-size: none;
+    margin: 0;
+    padding: 4px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .process-step-tool-name {

@@ -572,8 +572,6 @@ test("a completed final answer uses a theme bubble and one inline model-usage fo
     usage: { input: 1200, output: 34, cacheRead: 85, cacheWrite: 12, cost: { total: 0.00362 } },
   }, { finalAnswer: true, modelNames: { "anthropic:claude-test": "Test Model" }, turnDurationMs: 10_000 });
   assert.match(html, /data-assistant-answer-bubble/);
-  assert.match(html, /background:var\(--assistant-bg\)/);
-  assert.match(html, /border-radius:/);
   assert.doesNotMatch(html, /data-assistant-message-header/);
   assert.match(html, /data-answer-metrics/);
   assert.match(html, /Test Model/);
@@ -581,6 +579,33 @@ test("a completed final answer uses a theme bubble and one inline model-usage fo
   assert.match(footerText, /Test Model<\/span> <span>↑1\.2k<\/span> <span>↓34<\/span> <span>R85<\/span> <span>W12<\/span> <span>\$0\.0036<\/span> <span>·<\/span> <span>took 10s<\/span>/);
   assert.match(html, /white-space:nowrap/);
   assert.equal((html.match(/Test Model/g) ?? []).length, 1);
+});
+
+test("a final image answer uses the same theme bubble", () => {
+  const html = renderMessage({
+    role: "assistant", provider: "anthropic", model: "claude-test",
+    content: [{ type: "image", source: { type: "base64", data: "YWJj", media_type: "image/png" } }], stopReason: "stop",
+  }, { finalAnswer: true });
+  assert.match(html, /data-assistant-answer-bubble/);
+  assert.match(html, /aria-label="Preview image"/);
+});
+
+test("a process reply with multiple tools places its own usage on one row", () => {
+  const html = renderMessage({
+    role: "assistant", provider: "anthropic", model: "claude-test",
+    usage: { input: 1200, output: 34, cacheRead: 85, cacheWrite: 12, cost: { total: 0.00362 } },
+    content: [
+      { type: "text", text: "The process note." },
+      { type: "toolCall", toolCallId: "read-call", toolName: "read", input: { path: "note.md" } },
+      { type: "toolCall", toolCallId: "edit-call", toolName: "edit", input: { path: "note.md" } },
+    ],
+  }, { inProcess: true, showReplyMetrics: true, modelNames: { "anthropic:claude-test": "Test Model" } });
+  const rows = [...html.matchAll(/<button[^>]*class="process-step-toggle"[^>]*>(.*?)<\/button>/gs)].map((match) => match[1]);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /process-step-preview">The process note\.<\/span>.*data-process-step-metrics.*Test Model.*↑.*1\.2k.*↓.*34.*R85.*W12/);
+  assert.equal((html.match(/data-process-step-metrics/g) ?? []).length, 1);
+  assert.equal((html.match(/\$0\.0036/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /data-assistant-message-header/);
 });
 
 test("a final answer omits missing model and usage metadata", () => {
@@ -1176,18 +1201,13 @@ test("collapses the compaction summary to its title and token count, as pi's TUI
   };
   const html = renderMessage(message);
 
-  assert.match(html, /<button class="compaction-row__toggle" type="button" aria-expanded="false" title="Expand"/);
+  assert.match(html, /<button class="process-step-toggle compaction-row__toggle" type="button" aria-expanded="false" title="Expand"/);
   assert.match(html, /Conversation compacted/);
   assert.ok(html.includes(`Compacted from ${(511337).toLocaleString()} tokens`));
-  assert.match(html, /class="compaction-row__line"/);
-  assert.match(html, /2025年1月2日 上午11:04/);
-  assert.match(html, /<span[^>]*>compaction<\/span>.*2025年1月2日 上午11:04.*Conversation compacted.*Compacted from 511,337 tokens/s);
-  assert.doesNotMatch(html, /border:1px solid var\(--border\)|padding:11px 13px 12px/);
-  const compactionCss = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  assert.match(compactionCss, /\.compaction-row__line\s*\{[^}]*display:\s*flex/s);
-  assert.match(compactionCss, /\.compaction-row__metadata\s*\{[^}]*display:\s*flex/s);
+  assert.match(html, /<span[^>]*>compaction<\/span>.*compaction-row__time.*Conversation compacted.*Compacted from 511,337 tokens.*<\/button>/s);
   assert.doesNotMatch(html, /Ship the parser fix|following summary|File context|lib\/read\.ts|lib\/changed\.ts/);
   assert.doesNotMatch(renderMessage({ ...message, details: undefined }), /Compacted from/);
+  assert.doesNotMatch(renderMessage({ ...message, timestamp: undefined }), /compaction-row__time/);
 
   // What the toggle reveals.
   const details = renderToStaticMarkup(React.createElement(

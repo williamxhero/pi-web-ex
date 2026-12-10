@@ -195,7 +195,7 @@ await withAcceptanceCleanup(async () => {
         text('先检查收到的参数。'.repeat(30) + '\n\n[Independent link](https://example.com/)'),
         tool,
         { ...tool, id: 'history-failed', name: 'bash', arguments: { command: 'short' } },
-      ], stopReason: 'toolUse' },
+      ], usage: usage(8400, 1300, 133000, 0, 0.25), stopReason: 'toolUse' },
       { role: 'toolResult', toolCallId: 'history-read', toolName: 'read', content: [image, text('Only the read output')], isError: false },
       { content: [{ ...tool, id: 'history-diff', name: 'edit', arguments: { path: 'sample.txt' } }], stopReason: 'toolUse' },
       { role: 'toolResult', toolCallId: 'history-diff', toolName: 'edit', content: [text('Edited sample.txt')], details: { diff: '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-Before change\n+After change\n' }, isError: false },
@@ -205,9 +205,29 @@ await withAcceptanceCleanup(async () => {
     ]],
     ['child', 'Child question', [{ content: [text('Child reply')] }]],
     ['notification', 'Parent question', [
+      { content: [tool], stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: tool.id, toolName: tool.name, content: [text('Parent tool result')] },
       { content: [text('Parent answer before child completion')] },
       { role: 'custom', customType: 'pi-web:subagent-notification', display: true, content: 'Child finished independently', details: { kind: 'pi-web-subagent', sessionId: 'turn-child', description: 'Child inspection', profile: 'worker' } },
+      { role: 'toolResult', toolCallId: 'prior-result', toolName: 'read', content: [text('Prior tool result')] },
       { content: [text('Parent picked up the notification')] },
+    ]],
+    ['late-child', 'Late child question', [
+      { content: [text('Answer before the late child')] },
+      { role: 'custom', customType: 'pi-web:subagent-notification', display: true, content: 'Later child finished separately' },
+      { role: 'custom', customType: 'pi-web:subagent-notification', display: false, content: 'Hidden child marker' },
+    ]],
+    ['summary', 'Compaction between tools', [
+      { content: [tool], stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: tool.id, toolName: tool.name, content: [text('Tool before compaction')] },
+      { summary: 'Compaction kept the important details.\n\n<read-files>\nsample.txt\n</read-files>\n\n<modified-files>\nchanged.txt\n</modified-files>', tokensBefore: 511337 },
+      { content: [write], stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: write.id, toolName: write.name, content: [text('Tool after compaction')] },
+      { content: [text('Answer after compaction')] },
+    ]],
+    ['standalone-summary', 'Standalone compaction', [
+      { content: [text('Answer before manual compaction')] },
+      { summary: 'Manual summary from an older session.' },
     ]],
     ['image', 'Picture question', [{ content: [thinking, image] }]],
     ['tool', 'Tool question', [{ content: [tool], stopReason: 'toolUse' }]],
@@ -234,6 +254,9 @@ await withAcceptanceCleanup(async () => {
     const entries = [{ type: 'session', version: 3, id: `turn-${id}`, cwd: project, timestamp },
       ...messages.map((message, index) => {
         const link = { id: `e${index}`, parentId: index ? `e${index - 1}` : null, timestamp };
+        if (message.summary) {
+          return { ...link, type: 'compaction', summary: message.summary, tokensBefore: message.tokensBefore, firstKeptEntryId: 'e0' };
+        }
         if (message.role === 'custom') {
           const { customType, content, display, details } = message;
           return { ...link, type: 'custom_message', customType, content, display, details };
@@ -246,6 +269,158 @@ await withAcceptanceCleanup(async () => {
   nextPort = await listen(probe);
   await closeHttp(probe);
   const base = `http://127.0.0.1:${nextPort}`;
+
+  async function checkHistoryFixes(mobile) {
+    const width = mobile ? 375 : 1280;
+    const theme = mobile ? 'dark' : 'light';
+    const context = await browser.newContext({
+      viewport: { width, height: 812 }, colorScheme: theme, locale: 'en-US',
+      timezoneId: 'Asia/Singapore', isMobile: mobile, hasTouch: mobile,
+      permissions: ['clipboard-read', 'clipboard-write'], serviceWorkers: 'block',
+    });
+    await context.route((url) => url.origin !== base, (route) => route.abort());
+    page = await context.newPage();
+    const transcript = page.locator('.transcript-rows').first();
+    const group = transcript.getByRole('button', { name: /^Process details/ });
+    const activate = (button) => mobile ? button.tap() : button.click();
+    const open = async (id, answer) => {
+      await page.goto(`${base}/?session=turn-${id}`, { waitUntil: 'domcontentloaded' });
+      await expect(transcript.getByText(answer, { exact: true })).toBeVisible();
+      if (mobile) await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+    };
+    async function checkRow(row, selectors) {
+      const layout = await row.evaluate((button, parts) => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        return {
+          left, right, height: bottom - top, overflows: button.scrollWidth > button.clientWidth,
+          children: parts.map((selector) => {
+            const child = button.querySelector(selector);
+            const box = child.getBoundingClientRect();
+            return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width };
+          }),
+        };
+      }, selectors);
+      assert.ok(layout.left >= 0 && layout.right <= width && !layout.overflows && layout.height <= 38, JSON.stringify(layout));
+      for (const child of layout.children) {
+        assert.ok(child.width > 0 && child.left >= layout.left && child.right <= layout.right, JSON.stringify(layout));
+      }
+      const centers = layout.children.map(({ top, bottom }) => (top + bottom) / 2);
+      assert.ok(Math.max(...centers) - Math.min(...centers) < 4, JSON.stringify(layout));
+    }
+
+    await open('steps', 'Continued to the final answer');
+    await activate(group);
+    const steps = group.locator('..');
+    const replyRow = steps.getByRole('button', { name: /Long reasoning/ });
+    const replyMetrics = replyRow.locator('[data-process-step-metrics]');
+    if (mobile) {
+      await checkRow(replyRow, ['.process-step-preview']);
+      assert.ok(await replyRow.locator('.process-step-preview').evaluate((preview) => preview.clientWidth > 90));
+      await expect(replyMetrics).toBeHidden();
+      await activate(replyRow);
+      const details = replyRow.locator('..').locator('.process-step-details-metrics');
+      await expect(details).toBeVisible();
+      await expect(details).toContainText(/Process fixture.*8\.4k.*1\.3k.*R133k/);
+      await activate(replyRow);
+    } else {
+      await expect(replyMetrics).toContainText(/Process fixture.*8\.4k.*1\.3k.*R133k/);
+      await checkRow(replyRow, ['.process-step-preview', '[data-process-step-metrics]']);
+      assert.equal(await replyMetrics.locator(':scope > span').nth(1).evaluate((part) => getComputedStyle(part, '::before').borderInlineStartWidth), '1px');
+    }
+    await expect(steps.getByText('$0.2500', { exact: true })).toHaveCount(1);
+    await page.screenshot({ path: join(work, `history-steps-${width}.png`) });
+
+    await open('metrics', 'Metrics answer');
+    const bubble = transcript.locator('[data-assistant-answer-bubble]');
+    const answerMetrics = bubble.locator('[data-answer-metrics]');
+    await expect(answerMetrics).toContainText(/Final fixture.*17.*29.*R530.*W97.*0\.0123/);
+    await expect(bubble.getByText('written.txt', { exact: true })).toBeVisible();
+    const checkBubble = async () => {
+      const layout = await bubble.evaluate((el) => {
+        const css = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const themeColor = document.createElement('span');
+        themeColor.style.background = 'var(--assistant-bg)';
+        el.append(themeColor);
+        const expected = getComputedStyle(themeColor).backgroundColor;
+        themeColor.remove();
+        return { background: css.backgroundColor, expected, radius: css.borderTopLeftRadius, border: css.borderTopWidth, padding: css.paddingLeft, left: rect.left, right: rect.right, overflows: el.scrollWidth > el.clientWidth };
+      });
+      assert.equal(layout.background, layout.expected);
+      assert.equal(layout.border, '1px');
+      assert.equal(layout.radius, '12px');
+      assert.equal(layout.padding, '14px');
+      assert.ok(layout.left >= 0 && layout.right <= width && !layout.overflows, JSON.stringify(layout));
+    };
+    await checkBubble();
+    const timestamp = bubble.locator('[data-answer-time]');
+    await expect(timestamp).toContainText(/08:00\s*AM/);
+    const copy = bubble.getByRole('button', { name: 'Copy message' });
+    await expect(copy).toHaveCount(1);
+    assert.ok(await timestamp.evaluate((el) => el.getBoundingClientRect().right <= el.closest('[data-assistant-answer-bubble]').getBoundingClientRect().right));
+    assert.equal(await answerMetrics.evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
+    if (!mobile) {
+      await bubble.hover();
+      await copy.click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Metrics answer');
+    }
+    await page.screenshot({ path: join(work, `history-answer-${width}.png`) });
+    await page.goto(`${base}/?session=turn-image`, { waitUntil: 'domcontentloaded' });
+    const image = bubble.getByRole('img', { name: 'Assistant response image' });
+    await expect(image).toBeVisible();
+    await expect.poll(() => image.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+    await checkBubble();
+
+    await open('summary', 'Answer after compaction');
+    await expect(group).toContainText('3 messages');
+    await activate(group);
+    const summary = group.locator('..').locator('.compaction-row__toggle');
+    await expect(summary).toContainText(/compaction.*08:00\s*AM.*Conversation compacted.*511,337/);
+    await checkRow(summary, ['.compaction-row__label', '.compaction-row__time', '.process-step-preview', '.compaction-row__tokens']);
+    await page.screenshot({ path: join(work, `history-compaction-${width}.png`) });
+    if (mobile) await summary.tap(); else await summary.press('Enter');
+    const summaryBody = summary.locator('..').locator('.process-step-body');
+    await expect(summaryBody.getByText('Compaction kept the important details.')).toBeVisible();
+    await activate(summaryBody.locator('summary'));
+    await expect(summaryBody.getByText('sample.txt', { exact: true })).toBeVisible();
+    await expect(summaryBody.getByText('changed.txt', { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(summary).toHaveAttribute('aria-expanded', 'true');
+    await activate(summary);
+    await expect(summaryBody).toHaveCount(0);
+    await open('standalone-summary', 'Answer before manual compaction');
+    await expect(group).toHaveCount(0);
+    await expect(transcript.locator('.compaction-row__toggle')).not.toContainText('Compacted from');
+
+    await open('notification', 'Parent answer before child completion');
+    await expect(transcript.getByText('Parent picked up the notification', { exact: true })).toBeVisible();
+    await expect(group).toContainText('2 messages');
+    await activate(group);
+    const completion = group.locator('..').getByRole('button', { name: /Child finished independently/ });
+    await expect(completion).toHaveCount(1);
+    await activate(completion);
+    await expect(group.locator('..').locator('.markdown-custom-message')).toContainText('Child finished independently');
+    await activate(group.locator('..').getByRole('button', { name: 'View sub-agent work in side panel' }));
+    await expect(page.getByText('Child reply', { exact: true })).toBeVisible();
+    await open('late-child', 'Answer before the late child');
+    await expect(group).toContainText('1 message');
+    await activate(group);
+    await expect(group.locator('..').getByRole('button', { name: /Later child finished separately/ })).toBeVisible();
+    await expect(transcript.getByText('Hidden child marker', { exact: true })).toHaveCount(0);
+    if (!mobile) {
+      for (const phrase of ['Compaction kept the important details', 'Child finished independently']) {
+        const toggle = page.getByRole('button', { name: 'Search conversations', exact: true });
+        await toggle.click();
+        await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill(phrase);
+        await page.getByRole('button', { name: new RegExp(phrase) }).first().click();
+        const hit = transcript.locator('[data-search-target]').filter({ hasText: phrase });
+        await expect(hit).toBeInViewport();
+      }
+    }
+    mark(`PASS ${width}px ${theme}: reply metrics, text/image bubbles, compaction layout and persistence, parent notifications and follow-up`);
+    await context.close();
+  }
+
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:path|pathext|systemroot|windir|comspec|programfiles.*|programdata|localappdata|appdata|temp|tmp|os|systemdrive)$/i.test(name)));
   const hide = join(root, 'e2e', 'spec-10-windows-hide.cjs').replaceAll('\\', '/');
   server = spawn(process.execPath, [join(root, 'node_modules/next/dist/bin/next'), 'dev', '-H', '127.0.0.1', '-p', String(nextPort)], {
@@ -265,6 +440,12 @@ await withAcceptanceCleanup(async () => {
   }
   browser = await chromium.launch({ headless: true, executablePath: process.env.PI_WEB_TEST_CHROMIUM || undefined, args: ['--disable-background-networking'] });
   mark(`browser=${browser.version()}`);
+  if (process.argv.includes('--history-fixes')) {
+    for (const mobile of [false, true]) {
+      await checkHistoryFixes(mobile);
+    }
+    return;
+  }
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 }, colorScheme: 'light', permissions: ['clipboard-read', 'clipboard-write'] });
   await context.route((url) => url.origin !== base, (route) => route.abort());
   await context.addInitScript(() => {
@@ -936,9 +1117,13 @@ await withAcceptanceCleanup(async () => {
   const parentTranscript = await openHistory('notification');
   await expect(parentTranscript.getByText('Parent answer before child completion', { exact: true })).toBeVisible();
   await expect(parentTranscript.getByText('Parent picked up the notification', { exact: true })).toBeVisible();
-  const childNotification = parentTranscript.getByRole('button', { name: /Child finished independently/ });
+  const notificationGroup = parentTranscript.getByRole('button', { name: /^Process details/ });
+  await expect(notificationGroup).toHaveAttribute('aria-expanded', 'false');
+  await notificationGroup.tap();
+  await expect(notificationGroup).toHaveAttribute('aria-expanded', 'true');
+  const childNotification = notificationGroup.locator('..').getByRole('button', { name: /Child finished independently/ });
   await expect(childNotification).toHaveAttribute('aria-expanded', 'false');
-  const openChild = parentTranscript.getByRole('button', { name: 'View sub-agent work in side panel' });
+  const openChild = notificationGroup.locator('..').getByRole('button', { name: 'View sub-agent work in side panel' });
   await expect(openChild).toBeVisible();
   await openChild.tap();
   await expect(page.getByText('Child reply', { exact: true })).toBeVisible();

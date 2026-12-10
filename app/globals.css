@@ -1680,16 +1680,14 @@ pre, code {
   margin: 4px 0;
 }
 
-.compaction-row { margin-bottom: 16px; }
-.compaction-row__line {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  color: var(--text-muted);
-  font-size: calc(12px + var(--chat-font-size-offset, 0px));
-  line-height: 1.5;
+[data-assistant-answer-bubble] {
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--assistant-bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
 }
+
 .compaction-row__label {
   color: var(--text);
   font-family: var(--font-mono);
@@ -1697,28 +1695,9 @@ pre, code {
   font-weight: 650;
 }
 .compaction-row__time { color: var(--text-dim); font-size: 10px; }
-.compaction-row__toggle {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
-}
-.compaction-row__metadata {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-.compaction-row__title { font-weight: 650; }
+.compaction-row__time,
+.compaction-row__tokens { flex: none; white-space: nowrap; }
 .compaction-row__tokens { color: var(--text-muted); }
-.compaction-row__details { margin-top: 8px; }
 .markdown-compaction-message {
   line-height: 1.5;
 }
