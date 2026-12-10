@@ -205,6 +205,7 @@ await withAcceptanceCleanup(async () => {
     ]],
     ['child', 'Child question', [{ content: [text('Child reply')] }]],
     ['notification', 'Parent question', [
+      { content: [text('Parent answer before child completion')] },
       { role: 'custom', customType: 'pi-web:subagent-notification', display: true, content: 'Child finished independently', details: { kind: 'pi-web-subagent', sessionId: 'turn-child', description: 'Child inspection', profile: 'worker' } },
       { content: [text('Parent picked up the notification')] },
     ]],
@@ -933,6 +934,8 @@ await withAcceptanceCleanup(async () => {
   await page.screenshot({ path: join(work, 'mobile-steps.png') });
   mark('PASS 375×812 dark: long English and Chinese previews, short tool row, separate result and failure disclosures, notification, image, link, and footer clearance');
   const parentTranscript = await openHistory('notification');
+  await expect(parentTranscript.getByText('Parent answer before child completion', { exact: true })).toBeVisible();
+  await expect(parentTranscript.getByText('Parent picked up the notification', { exact: true })).toBeVisible();
   const childNotification = parentTranscript.getByRole('button', { name: /Child finished independently/ });
   await expect(childNotification).toHaveAttribute('aria-expanded', 'false');
   const openChild = parentTranscript.getByRole('button', { name: 'View sub-agent work in side panel' });
