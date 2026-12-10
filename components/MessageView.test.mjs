@@ -565,6 +565,33 @@ Review the supplied files.
 
 src/main.ts`;
 
+test("a completed final answer uses a theme bubble and one inline model-usage footer", () => {
+  const html = renderMessage({
+    role: "assistant", provider: "anthropic", model: "claude-test",
+    content: [{ type: "text", text: "Done." }], stopReason: "stop",
+    usage: { input: 1200, output: 34, cacheRead: 85, cacheWrite: 12, cost: { total: 0.00362 } },
+  }, { finalAnswer: true, modelNames: { "anthropic:claude-test": "Test Model" }, turnDurationMs: 10_000 });
+  assert.match(html, /data-assistant-answer-bubble/);
+  assert.match(html, /background:var\(--assistant-bg\)/);
+  assert.match(html, /border-radius:/);
+  assert.doesNotMatch(html, /data-assistant-message-header/);
+  assert.match(html, /data-answer-metrics/);
+  assert.match(html, /Test Model/);
+  const footerText = html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<span style="font-size:0">([^<]*)<\/span>/g, "$1");
+  assert.match(footerText, /Test Model<\/span> <span>↑1\.2k<\/span> <span>↓34<\/span> <span>R85<\/span> <span>W12<\/span> <span>\$0\.0036<\/span> <span>·<\/span> <span>took 10s<\/span>/);
+  assert.match(html, /white-space:nowrap/);
+  assert.equal((html.match(/Test Model/g) ?? []).length, 1);
+});
+
+test("a final answer omits missing model and usage metadata", () => {
+  const html = renderMessage({
+    role: "assistant", content: [{ type: "text", text: "No metrics." }], stopReason: "stop",
+  }, { finalAnswer: true });
+  assert.match(html, /data-assistant-answer-bubble/);
+  assert.doesNotMatch(html, /data-answer-metrics/);
+  assert.doesNotMatch(html, /AssistantMessageHeader/);
+});
+
 test("a reply's usage line reads like pi's TUI footer, then the turn's time", () => {
   const usage = { input: 1_234, output: 567, cacheRead: 85_312, cacheWrite: 12, cost: { total: 0.00362 } };
   const html = renderMessage(
