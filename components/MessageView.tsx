@@ -1927,77 +1927,39 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
 
   return (
     <div className="compaction-row">
-      <div
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: 8,
-          overflow: "hidden",
-          background: "var(--bg)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "7px 10px",
-            borderBottom: "1px solid var(--border)",
-            background: "var(--bg-panel)",
-            color: "var(--text-muted)",
-          }}
-        >
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>
-            compaction
-          </span>
-          {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
-        </div>
-
-        <div style={{ padding: "11px 13px 12px" }}>
-          <button
+      <div className="compaction-row__line">
+        <span className="compaction-row__label">compaction</span>
+        {time && <span className="compaction-row__time">{time}</span>}
+        <button
+            className="compaction-row__toggle"
             type="button"
             aria-expanded={expanded}
             title={expanded ? t("i18n.collapse") : t("i18n.expand")}
             onClick={() => setExpanded((v) => !v)}
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 8,
-              width: "100%",
-              padding: 0,
-              border: "none",
-              background: "transparent",
-              color: "var(--text)",
-              cursor: "pointer",
-              font: "inherit",
-              textAlign: "left",
-            }}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginTop: 4, color: "var(--text-muted)", transform: expanded ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
               <polyline points="4 2.5 7.5 6 4 9.5" />
             </svg>
-            <span style={{ minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: "calc(15px + var(--chat-font-size-offset, 0px))", fontWeight: 700, lineHeight: 1.35 }}>
-                {t("i18n.conversationCompacted")}
-              </span>
-              {typeof tokensBefore === "number" && Number.isFinite(tokensBefore) && (
-                <span style={{ display: "block", marginTop: 3, color: "var(--text-muted)", fontSize: "calc(13px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
-                  {t("i18n.compactedFromTokens", { tokens: tokensBefore.toLocaleString() })}
-                </span>
-              )}
+            <span className="compaction-row__metadata">
+                <span className="compaction-row__title">{t("i18n.conversationCompacted")}</span>
+                {typeof tokensBefore === "number" && Number.isFinite(tokensBefore) && (
+                  <span className="compaction-row__tokens">
+                    {t("i18n.compactedFromTokens", { tokens: tokensBefore.toLocaleString() })}
+                  </span>
+                )}
             </span>
           </button>
-          {expanded && (
-            <>
-              {costNotice && (
-                <div style={{ marginTop: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
-                  {transcriptNoticeText(t, costNotice)}
-                </div>
-              )}
-              <CompactionSummaryDetails summary={summary} />
-            </>
-          )}
         </div>
-      </div>
+        {expanded && (
+          <div className="compaction-row__details">
+            {costNotice && (
+              <div style={{ marginBottom: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
+                {transcriptNoticeText(t, costNotice)}
+              </div>
+            )}
+            <CompactionSummaryDetails summary={summary} />
+          </div>
+        )}
     </div>
   );
 }
