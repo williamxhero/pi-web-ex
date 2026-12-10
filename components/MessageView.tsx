@@ -1926,7 +1926,7 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
   const costNotice = getTranscriptNotices(message).find((notice) => notice.kind === "summary_cost" && notice.source === "compaction");
 
   return (
-    <div style={{ marginBottom: 16 }}>
+    <div className="compaction-row">
       <div
         style={{
           border: "1px solid var(--border)",
@@ -1984,14 +1984,18 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
                   {t("i18n.compactedFromTokens", { tokens: tokensBefore.toLocaleString() })}
                 </span>
               )}
-              {costNotice && (
-                <span style={{ display: "block", marginTop: 2, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
-                  {transcriptNoticeText(t, costNotice)}
-                </span>
-              )}
             </span>
           </button>
-          {expanded && <CompactionSummaryDetails summary={summary} />}
+          {expanded && (
+            <>
+              {costNotice && (
+                <div style={{ marginTop: 8, color: TRANSCRIPT_NOTICE_WARNING_COLOR, fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.5 }}>
+                  {transcriptNoticeText(t, costNotice)}
+                </div>
+              )}
+              <CompactionSummaryDetails summary={summary} />
+            </>
+          )}
         </div>
       </div>
     </div>

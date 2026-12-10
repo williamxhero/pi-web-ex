@@ -1680,6 +1680,7 @@ pre, code {
   margin: 4px 0;
 }
 
+.compaction-row { margin-bottom: 16px; }
 .markdown-compaction-message {
   line-height: 1.5;
 }

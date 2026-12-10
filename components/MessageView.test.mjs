@@ -1170,6 +1170,7 @@ test("collapses the compaction summary to its title and token count, as pi's TUI
     role: "custom",
     customType: "compaction",
     content: summary,
+    timestamp: "2025-01-02T03:04:05.000Z",
     display: true,
     details: { tokensBefore: 123456, firstKeptEntryId: "kept0001" },
   };
@@ -1178,6 +1179,8 @@ test("collapses the compaction summary to its title and token count, as pi's TUI
   assert.match(html, /<button type="button" aria-expanded="false" title="Expand"/);
   assert.match(html, /Conversation compacted/);
   assert.ok(html.includes(`Compacted from ${(123456).toLocaleString()} tokens`));
+  assert.match(html, /compaction-row/);
+  assert.match(html, /2025年1月2日 上午11:04/);
   assert.doesNotMatch(html, /Ship the parser fix|following summary|File context|lib\/read\.ts|lib\/changed\.ts/);
   assert.doesNotMatch(renderMessage({ ...message, details: undefined }), /Compacted from/);
 
