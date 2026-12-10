@@ -133,11 +133,23 @@ export function getTurnAnchors(
 ): boolean[] {
   const anchors = messages.map(isMessageGroupAnchor);
   let previousReply: TurnAnchorMessage | undefined;
+  let nextReplyIndex = 0;
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i];
-    // A tool reply still has a continuation to make. A summary saved during
-    // that turn is a step of it. A summary after a settled answer stays separate.
-    if (message.customType === "compaction" && previousReply?.stopReason === "toolUse") anchors[i] = false;
+    if (message.customType === "compaction" && anchors[i]) {
+      const stop = previousReply?.stopReason;
+      // An automatic overflow recovery can save a summary between a failed
+      // reply and pi's retry. A manual summary after a finished run stands alone.
+      if (stop === "error" || stop === "length") {
+        nextReplyIndex = Math.max(nextReplyIndex, i + 1);
+        while (nextReplyIndex < messages.length && messages[nextReplyIndex].role !== "assistant" && messages[nextReplyIndex].role !== "user") {
+          nextReplyIndex++;
+        }
+        if (messages[nextReplyIndex]?.role === "assistant" || (nextReplyIndex === messages.length && options.openTail)) anchors[i] = false;
+      } else if (stop === "toolUse") {
+        anchors[i] = false;
+      }
+    }
     if (anchors[i] || message.role === "assistant") previousReply = message;
   }
   for (let start = 0; start < messages.length;) {
@@ -172,11 +184,14 @@ export function getTurnAnchors(
   // reply follows a stopped parent, it can mark that reply's turn boundary.
   // An explicit anchor or a normal extension trigger already separates the turns.
   for (let start = 1; start < messages.length; start++) {
-    if (!endsRun(messages[start - 1])) continue;
+    const prior = messages[start - 1];
+    const afterError = prior.role === "assistant" && prior.stopReason === "error";
+    if (!endsRun(prior) && !afterError) continue;
     let end = start;
     let notification = -1;
     while (end < messages.length && !anchors[end] && messages[end].role !== "assistant") {
-      if (notification === -1 && isVisibleSubagentNotification(messages[end])) notification = end;
+      if (notification === -1 && isVisibleSubagentNotification(messages[end])
+        && (!afterError || messages[end].customType === "pi-web:subagent-notification")) notification = end;
       end++;
     }
     if (notification !== -1 && (messages[end]?.role === "assistant" || (end === messages.length && options.openTail))) {

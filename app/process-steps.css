@@ -61,6 +61,7 @@
   max-inline-size: 55%;
   min-width: 0;
   margin-inline-start: auto;
+  overflow: hidden;
   color: var(--text-dim);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -95,7 +96,7 @@
   display: none;
 }
 
-@container (max-width: 480px) {
+@container (max-width: 540px) {
   .process-step-toggle > .process-step-metrics {
     display: none;
   }

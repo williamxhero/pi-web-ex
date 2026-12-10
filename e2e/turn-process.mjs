@@ -355,7 +355,7 @@ await withAcceptanceCleanup(async () => {
     await checkBubble();
     const timestamp = bubble.locator('[data-answer-time]');
     await expect(timestamp).toContainText(/08:00\s*AM/);
-    const copy = bubble.getByRole('button', { name: 'Copy message' });
+    const copy = bubble.getByTitle('Copy message');
     await expect(copy).toHaveCount(1);
     assert.ok(await timestamp.evaluate((el) => el.getBoundingClientRect().right <= el.closest('[data-assistant-answer-bubble]').getBoundingClientRect().right));
     assert.equal(await answerMetrics.evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap');
@@ -408,13 +408,14 @@ await withAcceptanceCleanup(async () => {
     await expect(group.locator('..').getByRole('button', { name: /Later child finished separately/ })).toBeVisible();
     await expect(transcript.getByText('Hidden child marker', { exact: true })).toHaveCount(0);
     if (!mobile) {
-      for (const phrase of ['Compaction kept the important details', 'Child finished independently']) {
+      for (const phrase of ['Compaction kept the important details', 'changed.txt', 'Child finished independently']) {
         const toggle = page.getByRole('button', { name: 'Search conversations', exact: true });
         await toggle.click();
         await page.getByRole('searchbox', { name: 'Search all conversations...' }).fill(phrase);
-        await page.getByRole('button', { name: new RegExp(phrase) }).first().click();
+        await page.getByRole('button', { name: new RegExp(`(Compaction between tools|Parent question).*${phrase}`) }).click();
         const hit = transcript.locator('[data-search-target]').filter({ hasText: phrase });
         await expect(hit).toBeInViewport();
+        if (phrase === 'changed.txt') await expect(hit.getByText(phrase, { exact: true })).toBeVisible();
       }
     }
     mark(`PASS ${width}px ${theme}: reply metrics, text/image bubbles, compaction layout and persistence, parent notifications and follow-up`);

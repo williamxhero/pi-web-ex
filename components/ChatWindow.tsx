@@ -1277,7 +1277,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               };
 
               const rendered: ReactNode[] = [];
-              const groupedNotifications = new Set<number>();
+              const groupedAfterAnswer = new Set<number>();
               for (let idx = 0; idx < messages.length;) {
                 const hasAnchor = turnAnchors[idx];
                 if (!hasAnchor && idx !== 0) {
@@ -1301,13 +1301,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
                 if (finalAssistantIdx === -1 && !isLiveTail) {
                   for (let renderIdx = groupStartIdx; renderIdx < endIdx; renderIdx++) {
-                    if (!groupedNotifications.has(renderIdx)) rendered.push(renderMessage(renderIdx));
+                    if (!groupedAfterAnswer.has(renderIdx)) rendered.push(renderMessage(renderIdx));
                   }
                   idx = endIdx;
                   continue;
                 }
 
-                if (hasAnchor && !groupedNotifications.has(userIdx)) rendered.push(renderMessage(userIdx));
+                if (hasAnchor && !groupedAfterAnswer.has(userIdx)) rendered.push(renderMessage(userIdx));
 
                 // A leading segment without its anchor has no start time, and neither has the bubble a
                 // send shows at once: it carries the browser's clock, not pi's, until the reload after
@@ -1338,7 +1338,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   const processMessage = messages[processIdx];
                   if (processMessage.role === "custom") {
                     // Not counted either: a turn whose only extra is a hidden message has no process details.
-                    if (isHiddenCustomMessage(processMessage) || groupedNotifications.has(processIdx)) continue;
+                    if (isHiddenCustomMessage(processMessage) || groupedAfterAnswer.has(processIdx)) continue;
                     appendCustomStep(processIdx);
                     continue;
                   }
@@ -1375,14 +1375,16 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 // the ones that mark the boundary before a follow-up reply.
                 if (finalAssistantIdx >= 0) {
                   for (let i = finalAssistantIdx + 1; i < endIdx; i++) {
-                    if (!isVisibleSubagentNotification(messages[i]) && messages[i].customType !== "compaction") continue;
-                    groupedNotifications.add(i);
+                    const message = messages[i];
+                    if (message.role !== "custom" || isHiddenCustomMessage(message)) continue;
+                    if (!isVisibleSubagentNotification(message) && message.customType !== "compaction") continue;
+                    groupedAfterAnswer.add(i);
                     appendCustomStep(i);
                   }
                   if (isVisibleSubagentNotification(messages[endIdx])) {
                     for (let i = endIdx; i < messages.length && (i === endIdx || !turnAnchors[i]) && messages[i].role !== "assistant"; i++) {
                       if (!isVisibleSubagentNotification(messages[i])) continue;
-                      groupedNotifications.add(i);
+                      groupedAfterAnswer.add(i);
                       appendCustomStep(i);
                     }
                   }
@@ -1398,11 +1400,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     : earlierPromptId ?? entryIds[groupStartIdx];
                   // The steps inside the fold: the final message's own notices and usage go under its answer.
                   const foldedMessages = messages.slice(userIdx + 1, finalAnswerMessage ? finalAssistantIdx : finalAssistantIdx + 1);
+                  const groupRefIdx = processRefIdx;
                   rendered.push(
                     <div
                       key={`process-group-${messageKeys[groupStartIdx]}`}
                       data-process-entry-id={turnEntryId}
-                      ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
+                      ref={groupRefIdx === undefined ? undefined : (el) => { messageRefs.current[groupRefIdx] = el; }}
                     >
                       <ProcessDetailsGroup
                         activity={isLiveTail ? <LiveProcessActivity store={streamingStore} phase={visibleAgentPhase} waitingForUser={extensionUiWaiting} t={t} /> : undefined}
@@ -1451,7 +1454,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   }));
                 }
                 for (let renderIdx = Math.max(userIdx, finalAssistantIdx) + 1; renderIdx < endIdx; renderIdx++) {
-                  if (!groupedNotifications.has(renderIdx)) rendered.push(renderMessage(renderIdx));
+                  if (!groupedAfterAnswer.has(renderIdx)) rendered.push(renderMessage(renderIdx));
                 }
                 idx = endIdx;
               }

@@ -1983,14 +1983,14 @@ function CompactionMessageView({ message, disclosure }: { message: CustomMessage
                 {transcriptNoticeText(t, costNotice)}
               </div>
             )}
-            <CompactionSummaryDetails summary={summary} />
+            <CompactionSummaryDetails summary={summary} revealFiles={disclosure.reveal} />
           </div>
       )}
     </div>
   );
 }
 
-export function CompactionSummaryDetails({ summary }: { summary: string }) {
+export function CompactionSummaryDetails({ summary, revealFiles }: { summary: string; revealFiles?: boolean }) {
   const { t } = useI18n();
   const parsedSummary = useMemo(() => parseCompactionSummary(summary), [summary]);
 
@@ -2001,12 +2001,12 @@ export function CompactionSummaryDetails({ summary }: { summary: string }) {
       ) : (
          <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noSummary")}</span>
       )}
-      <CompactionFileMetadata readFiles={parsedSummary.readFiles} modifiedFiles={parsedSummary.modifiedFiles} />
+      <CompactionFileMetadata readFiles={parsedSummary.readFiles} modifiedFiles={parsedSummary.modifiedFiles} reveal={revealFiles} />
     </div>
   );
 }
 
-function CompactionFileMetadata({ readFiles, modifiedFiles }: { readFiles: string[]; modifiedFiles: string[] }) {
+function CompactionFileMetadata({ readFiles, modifiedFiles, reveal }: { readFiles: string[]; modifiedFiles: string[]; reveal?: boolean }) {
   const { t } = useI18n();
   const total = readFiles.length + modifiedFiles.length;
   if (total === 0) return null;
@@ -2016,7 +2016,7 @@ function CompactionFileMetadata({ readFiles, modifiedFiles }: { readFiles: strin
   if (modifiedFiles.length > 0) parts.push(`${modifiedFiles.length} modified`);
 
   return (
-    <details className="compaction-file-details">
+    <details className="compaction-file-details" ref={reveal ? (el) => { if (el) el.open = true; } : undefined}>
        <summary>{t("i18n.fileContext", { details: parts.join(", ") })}</summary>
        {modifiedFiles.length > 0 && <CompactionFileList title={t("i18n.modifiedFiles")} files={modifiedFiles} />}
        {readFiles.length > 0 && <CompactionFileList title={t("i18n.readFiles")} files={readFiles} />}

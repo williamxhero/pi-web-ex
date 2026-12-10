@@ -1,10 +1,10 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { parseCompactionSummary } from "./compaction-summary";
 import type { SessionInfo } from "./types";
 
-// Kept as literals: this module imports nothing at run time, so its test loads
-// it with Node's type stripping alone. Canonical definitions: session-family.ts.
+// Canonical definitions: session-family.ts.
 const SIDE_BOUNDARY_MESSAGE_TYPE = "pi-web:side-boundary";
 const SIDE_SESSION_NAME = "Side chat";
 const SUBAGENT_NOTIFICATION_TYPES = new Set(["pi-web:subagent-notification", "subagent-notification"]);
@@ -225,7 +225,10 @@ async function* readSessionMessages(path: string, signal: AbortSignal, deadline:
       }
       if (!flags.pastBoundary) continue;
       let content: unknown;
-      if (entry?.type === "compaction") content = entry.summary;
+      if (entry?.type === "compaction" && typeof entry.summary === "string") {
+        const { body, readFiles, modifiedFiles } = parseCompactionSummary(entry.summary);
+        content = [body, ...readFiles, ...modifiedFiles].join("\n");
+      }
       else if (entry?.type === "custom_message" && entry.display && SUBAGENT_NOTIFICATION_TYPES.has(entry.customType)) content = entry.content;
       else if (entry?.type === "message" && ["user", "assistant"].includes(entry.message?.role)) content = entry.message.content;
       const blocks = textBlocks(content);
