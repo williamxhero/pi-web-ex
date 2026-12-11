@@ -850,7 +850,6 @@ export const koLocale: LocalePlugin = {
     "chat.tokensPerSecond": "{rate} 토큰/초",
     "chat.waitingForUser": "사용자 응답 대기 중",
     "chat.processDetails": "작업 과정",
-    "chat.processText": "설명",
     "chat.processToolFailed": "실패",
     "chat.processToolsFinished": "도구 {total}개 중 {finished}개 완료",
     "chat.processToolRunning": "실행 중",

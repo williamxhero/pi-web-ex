@@ -850,7 +850,6 @@ export const zhTWLocale: LocalePlugin = {
     "chat.tokensPerSecond": "{rate} token/秒",
     "chat.waitingForUser": "等待你回應",
     "chat.processDetails": "處理詳細資料",
-    "chat.processText": "說明",
     "chat.processToolFailed": "失敗",
     "chat.processToolsFinished": "已完成 {finished}/{total} 個工具",
     "chat.processToolRunning": "執行中",

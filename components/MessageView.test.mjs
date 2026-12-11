@@ -595,6 +595,7 @@ test("a completed final answer uses a theme bubble and one inline model-usage fo
   assert.match(html, /data-assistant-answer-bubble/);
   assert.doesNotMatch(html, /data-assistant-message-header/);
   assert.match(html, /data-answer-metrics/);
+  assert.match(html, /title="Copy message"/);
   assert.match(html, /Test Model/);
   const footerText = html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<span style="font-size:0">([^<]*)<\/span>/g, "$1");
   assert.match(footerText, /Test Model<\/span> <span>↑1\.2k<\/span> <span>↓34<\/span> <span>R85<\/span> <span>W12<\/span> <span>\$0\.0036<\/span> <span>·<\/span> <span>took 10s<\/span>/);
@@ -611,6 +612,16 @@ test("a final image answer uses the same theme bubble", () => {
   assert.match(html, /aria-label="Preview image"/);
 });
 
+test("process explanations have no message copy action, folded or expanded", () => {
+  const block = { type: "text", text: "Checking the sample." };
+  for (const searchBlock of [undefined, block]) {
+    const html = renderMessage({ role: "assistant", content: [block] }, { inProcess: true, searchBlock });
+    assert.match(html, /<button[^>]*><span class="process-step-preview">Checking the sample\.<\/span>/);
+    assert.doesNotMatch(html, /Explanation/);
+    assert.doesNotMatch(html, /title="Copy message"/);
+  }
+});
+
 test("a process reply with multiple tools places its own usage on one row", () => {
   const html = renderMessage({
     role: "assistant", provider: "anthropic", model: "claude-test",
@@ -623,6 +634,7 @@ test("a process reply with multiple tools places its own usage on one row", () =
   }, { inProcess: true, showReplyMetrics: true, modelNames: { "anthropic:claude-test": "Test Model" } });
   const rows = [...html.matchAll(/<button[^>]*class="process-step-toggle"[^>]*>(.*?)<\/button>/gs)].map((match) => match[1]);
   assert.equal(rows.length, 3);
+  assert.doesNotMatch(html, /title="Copy message"/);
   assert.match(rows[0], /process-step-preview">The process note\.<\/span>.*data-process-step-metrics.*Test Model.*↑.*1\.2k.*↓.*34.*R85.*W12/);
   assert.equal((html.match(/data-process-step-metrics/g) ?? []).length, 1);
   assert.equal((html.match(/\$0\.0036/g) ?? []).length, 1);

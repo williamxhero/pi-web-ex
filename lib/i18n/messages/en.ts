@@ -850,7 +850,6 @@ export const enMessages = {
   "chat.tokensPerSecond": "{rate} t/s",
   "chat.waitingForUser": "Waiting for your response",
   "chat.processDetails": "Process details",
-  "chat.processText": "Explanation",
   "chat.processToolFailed": "Failed",
   "chat.processToolsFinished": "{finished} of {total} tools finished",
   "chat.processToolRunning": "Running",

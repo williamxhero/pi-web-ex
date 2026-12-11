@@ -315,6 +315,13 @@ await withAcceptanceCleanup(async () => {
     await activate(group);
     const steps = group.locator('..');
     const replyRow = steps.getByRole('button', { name: /Long reasoning/ });
+    const explanation = steps.getByRole('button', { name: /^先检查收到的参数/ });
+    await expect(explanation).toBeVisible();
+    if (!mobile) await explanation.hover();
+    await expect(steps.getByTitle('Copy message')).toHaveCount(0);
+    await activate(explanation);
+    await expect(steps.getByTitle('Copy message')).toHaveCount(0);
+    await activate(explanation);
     const replyMetrics = replyRow.locator('[data-process-step-metrics]');
     if (mobile) {
       await checkRow(replyRow, ['.process-step-preview']);

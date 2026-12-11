@@ -711,7 +711,7 @@ function AssistantMessageView({
     return map;
   }, [toolResults, message.timestamp]);
 
-  const textContent = blocks
+  const copyableText = inProcess || isStreaming ? "" : blocks
     .filter((b): b is TextContent => b.type === "text")
     .map((b) => b.text)
     .join("\n");
@@ -734,7 +734,7 @@ function AssistantMessageView({
   const copyContent = () => {
     // A refused copy is silent: no "Copied", and the rejection is handled
     // so it never surfaces as an unhandled one (lib/clipboard.ts).
-    copyText(stripAnsi(textContent)).then(() => {
+    copyText(stripAnsi(copyableText)).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     }, () => {});
@@ -790,8 +790,8 @@ function AssistantMessageView({
       data-message-role="assistant"
       data-entry-id={entryId}
       style={{ marginBottom: inProcess ? 4 : 16 }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={inProcess ? undefined : () => setHovered(true)}
+      onMouseLeave={inProcess ? undefined : () => setHovered(false)}
     >
       {!hideAssistantHeader && !inProcess && !finalAnswer && <AssistantMessageHeader
         modelName={modelName}
@@ -879,7 +879,7 @@ function AssistantMessageView({
         <TurnWrittenFiles files={writtenFiles} onOpenFile={onOpenFile} />
       )}
 
-      <div style={{
+      {(!inProcess || stats.length > 0 || time) && <div style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
       }}>
         {((finalAnswer && modelName) || stats.length > 0) && !isStreaming && (
@@ -894,7 +894,7 @@ function AssistantMessageView({
             ))}
           </div>
         )}
-        {textContent && !isStreaming && (
+        {copyableText && (
           <button
             onClick={copyContent}
              title={t("i18n.copyMessage")}
@@ -929,7 +929,7 @@ function AssistantMessageView({
         {time && !isStreaming && (
           <span data-answer-time={finalAnswer || undefined} style={{ flexShrink: 0, fontSize: 10, color: "var(--text-dim)", marginLeft: "auto", whiteSpace: "nowrap" }}>{time}</span>
         )}
-      </div>
+      </div>}
       </div>
     </div>
   );
@@ -943,7 +943,7 @@ function BlockView({ block, inProcess, processMessageKey, processMetrics, search
   if (block.type === "text") {
     const text = <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
     return inProcess
-      ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
+      ? <ProcessStep label={getThinkingPreview(block.text) || "…"} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
       : text;
   }
   if (block.type === "thinking") {
@@ -961,13 +961,12 @@ function BlockView({ block, inProcess, processMessageKey, processMetrics, search
   return inProcess ? <ProcessStep label={t("chat.responseImage")} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
 }
 
-function ProcessStep({ label, preview, metrics, reveal, disclosure, children }: { label: string; preview?: string; metrics?: { model?: string; stats: StatPart[] }; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
+function ProcessStep({ label, metrics, reveal, disclosure, children }: { label: string; metrics?: { model?: string; stats: StatPart[] }; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
   const [expanded, setOpen] = useProcessDisclosure({ ...disclosure, reveal });
   return (
     <div className="process-step">
       <button className="process-step-toggle" type="button" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
-        <span>{label}</span>
-        {preview && <span className="process-step-preview">{preview}</span>}
+        <span className="process-step-preview">{label}</span>
         {metrics && <InlineProcessStepMetrics metrics={metrics} />}
         <ProcessStepChevron expanded={expanded} />
       </button>
