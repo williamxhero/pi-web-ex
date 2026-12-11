@@ -332,8 +332,8 @@ await withAcceptanceCleanup(async () => {
       assert.ok(await row.evaluate((button) => {
         const strip = button.querySelector('.process-step-meta');
         const css = getComputedStyle(strip);
-        return css.borderTopWidth === '1px' && parseFloat(css.fontSize) < parseFloat(getComputedStyle(button).fontSize)
-          && strip.scrollWidth <= strip.clientWidth && strip.getBoundingClientRect().height <= 20;
+        return css.borderTopWidth === '1px' && css.fontSize === '9px'
+          && strip.scrollWidth <= strip.clientWidth && strip.getBoundingClientRect().height <= 17;
       }));
     }
     if (mobile) {
