@@ -267,6 +267,15 @@ function isFinalAnswerBlock(block: AssistantContentBlock): boolean {
   return block.type === "text" || block.type === "image";
 }
 
+/** A block-start event can precede its first visible delta. */
+export function hasVisibleStreamingContent(message: AssistantMessage | null): boolean {
+  return !!message?.content.some((block) => {
+    if (block.type === "thinking") return /\S/.test(block.thinking);
+    if (block.type === "text") return /\S/.test(block.text);
+    return true;
+  });
+}
+
 export function splitStreamingAssistantBlocks(message: AssistantMessage): { answerBlocks: AssistantContentBlock[]; processBlocks: AssistantContentBlock[] } {
   const blocks = getDisplayableAssistantBlocks(message, { isStreaming: true });
   const lastToolIndex = blocks.findLastIndex((block) => block.type === "toolCall");
@@ -310,18 +319,6 @@ export function findFinalAssistantIndex(messages: AgentMessage[], userIdx: numbe
 
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
   return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
-}
-
-/**
- * Process details start collapsed only above a real answer: text or an image in
- * the answer the turn shows (null when it shows none). Under an error or
- * truncation notice alone they stay open, since text the turn wrote before its
- * last tool call sits in them and would be hidden (#906).
- */
-export function collapsesProcessDetails(answer: AssistantMessage | null): boolean {
-  return (answer?.content ?? []).some((block) => (
-    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
-  ));
 }
 
 /**

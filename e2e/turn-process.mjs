@@ -504,15 +504,25 @@ await withAcceptanceCleanup(async () => {
   const rate = group.getByText(/\d+\.\d t\/s/);
   await expect(count).toHaveCount(0);
   await expect(rate).toHaveCount(0);
-  await expect(group).toHaveAttribute('aria-expanded', 'true');
-  mark('PASS 1280×800 light: waiting for first output in the open Agent group');
+  const pending = group.locator('..').locator('.process-pending-activity');
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await expect(pending).toHaveCount(0);
+  await group.click();
+  await expect(pending).toHaveText(/Waiting for model/);
+  await expect(pending).toBeVisible();
+  mark('PASS 1280×800 light: new Agent starts folded and mirrors the waiting phase when opened');
   const first = completions[0];
   first.send({ role: 'assistant', reasoning_content: 'Inspecting the fixture internally' });
   await expect(group).toContainText('Thinking');
   await expect(group.getByText('Process fixture', { exact: true })).toBeVisible();
   await expect(count).toHaveText('8');
   await expect(rate).toHaveCount(0);
-  await expect(page.getByText('Inspecting the fixture internally', { exact: true })).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  const reasoning = group.locator('..').getByRole('button', { name: /Inspecting the fixture internally/ });
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'false');
+  await reasoning.click();
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'true');
+  await expect(group.locator('..').locator('.process-step-thinking')).toContainText('Inspecting the fixture internally');
   await group.click();
   await expect(group).toHaveAttribute('aria-expanded', 'false');
   first.send({ content: 'I will read the sample.' });
@@ -577,8 +587,13 @@ await withAcceptanceCleanup(async () => {
   await expect(body.locator('.markdown-body').getByText(`I will read the sample.${previewSuffix.trimEnd()}`, { exact: true })).toBeVisible();
   await earlierProse.press('Space');
   await expect(earlierProse).toHaveAttribute('aria-expanded', 'false');
+  const preparing = body.getByRole('button', { name: /read.*Generating parameters/ });
+  await expect(preparing).toHaveAttribute('aria-expanded', 'false');
+  await expect(preparing.locator('.sidebar-spin')).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  await preparing.click();
   await expect(body.getByText(/sample\.txt/)).toBeVisible();
-  await expect(body.getByText('Generating parameters...')).toHaveCount(0);
+  await preparing.click();
   await expect(body.getByText('Read result from the isolated project')).toHaveCount(0);
   first.send({ tool_calls: [{ index: 0, function: { arguments: '"}' } }] });
   first.finish('tool_calls');
@@ -587,11 +602,15 @@ await withAcceptanceCleanup(async () => {
   await expect(count).toHaveCount(0);
   await expect(rate).toHaveCount(0);
   await expect(group).toHaveAttribute('aria-expanded', 'true');
+  await expect(pending).toContainText('Waiting for model');
+  assert.ok(await pending.evaluate((row) => row === row.parentElement.lastElementChild));
+  await page.screenshot({ path: join(work, 'waiting-after-tool.png') });
   await body.getByRole('button', { name: /read.*sample\.txt/ }).click();
   await expect(body.getByText('Read result from the isolated project', { exact: true })).toBeVisible();
   const final = completions[1];
   final.send({ role: 'assistant', content: 'The sample was read.' });
   await expect(group).toContainText('Replying');
+  await expect(pending).toHaveCount(0);
   await expect(count).toHaveText('5');
   await expect(rate).toHaveCount(0);
   const answer = transcript.getByText('The sample was read.', { exact: true });
@@ -635,18 +654,25 @@ await withAcceptanceCleanup(async () => {
   parallel.finish('tool_calls');
   const parallelGroup = group.last();
   const parallelBody = parallelGroup.locator('..');
-  const firstCall = parallelBody.getByRole('button', { name: /fixture_step.*first.*Running/i });
-  const secondCall = parallelBody.getByRole('button', { name: /fixture_step.*second.*Running/i });
+  await expect(parallelGroup).toHaveAttribute('aria-expanded', 'false');
+  await parallelGroup.click();
+  const firstCall = parallelBody.getByRole('button', { name: /^Running.*fixture_step.*first/i });
+  const secondCall = parallelBody.getByRole('button', { name: /^Running.*fixture_step.*second/i });
   try {
     await expect(firstCall).toBeVisible();
+    await expect(firstCall).toHaveAttribute('aria-expanded', 'false');
+    await expect(firstCall.locator(':scope > :first-child .sidebar-spin')).toBeVisible();
+    await expect(parallelBody.locator('.process-pending-activity')).toHaveCount(0);
     await expect(secondCall).toBeVisible();
     await firstCall.click();
     await expect(parallelBody.getByText('Progress from first', { exact: true })).toBeVisible();
     await expect(parallelBody.getByText('Progress from second', { exact: true })).toHaveCount(0);
     await writeFile(join(project, 'first.release'), '');
-    await expect(parallelBody.getByRole('button', { name: /fixture_step.*first.*Failed/i })).toBeVisible();
+    await expect(parallelBody.getByRole('button', { name: /^Failed.*fixture_step.*first/i })).toBeVisible();
     await expect(secondCall).toBeVisible();
     await expect(parallelGroup).toContainText('1 of 2 tools finished');
+    await expect(parallelBody.locator('.process-tool-status[data-status="failed"] circle')).toBeVisible();
+    await page.screenshot({ path: join(work, 'parallel-status.png') });
     await expect(parallelBody.getByText(/Partial output from first/)).toBeVisible();
     await expect(parallelBody.getByText(/Failure from first/)).toBeVisible();
     await expect(parallelBody.getByText(/Partial output from first/)).toHaveCount(1);
@@ -669,7 +695,7 @@ await withAcceptanceCleanup(async () => {
   await expect(page.getByText('Parallel experiment finished.', { exact: true })).toBeVisible();
   await expect(parallelGroup).toHaveAttribute('aria-expanded', 'false');
   await parallelGroup.click();
-  const completedSecond = parallelBody.getByRole('button', { name: /fixture_step.*second.*Complete/i });
+  const completedSecond = parallelBody.getByRole('button', { name: /^Complete.*fixture_step.*second/i });
   await expect(completedSecond).toHaveAttribute('aria-expanded', 'false');
   await completedSecond.click();
   await expect(parallelBody.getByText('Result from second', { exact: true })).toBeVisible();
@@ -682,8 +708,7 @@ await withAcceptanceCleanup(async () => {
   await expect.poll(() => completions.length).toBe(5);
   const blocked = completions[4];
   const activeGroup = group.last();
-  await expect(activeGroup).toHaveAttribute('aria-expanded', 'true');
-  await activeGroup.click();
+  await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
   blocked.send({ tool_calls: [{ index: 0, id: 'call_choice', type: 'function', function: { name: 'process_choice', arguments: '{}' } }] });
   blocked.finish('tool_calls');
   await expect(activeGroup).toHaveAttribute('aria-expanded', 'false');
@@ -804,7 +829,7 @@ await withAcceptanceCleanup(async () => {
   await group.last().click();
   await group.last().locator('..').getByRole('button', { name: /read.*missing\.txt/ }).click();
   await expect(group.last().locator('..').getByText(/ENOENT|not found|no such file/i)).toBeVisible();
-  const threw = group.last().locator('..').getByRole('button', { name: /fixture_step.*throws.*Failed/i });
+  const threw = group.last().locator('..').getByRole('button', { name: /^Failed.*fixture_step.*throws/i });
   await threw.click();
   const thrownStep = threw.locator('xpath=../..');
   await expect(thrownStep.getByText(/Fixture really threw/)).toBeVisible();
@@ -832,6 +857,9 @@ await withAcceptanceCleanup(async () => {
   await expect(liveCount).toHaveText('8');
   await expect(liveRate).toHaveCount(0);
   await expect(liveRate).toBeVisible();
+  await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
+  await liveRow.click();
+  await expect(liveRow).toHaveAttribute('aria-expanded', 'true');
   await liveRow.click();
   await expect(liveRow).toHaveAttribute('aria-expanded', 'false');
   let allowReconnect;
@@ -1023,7 +1051,7 @@ await withAcceptanceCleanup(async () => {
   await switchSession('tool');
   await expect(transcript.getByText('Tool question', { exact: true })).toBeVisible();
   await expect(readingGroups).toHaveCount(1);
-  await expect(firstGroup).toHaveAttribute('aria-expanded', 'true');
+  await expect(firstGroup).toHaveAttribute('aria-expanded', 'false');
   await switchSession('reading');
   const checkAnchoredReading = async () => {
     await expect(firstGroup).toHaveAttribute('aria-expanded', 'false');
@@ -1082,7 +1110,7 @@ await withAcceptanceCleanup(async () => {
   const english = stepList.getByRole('button', { name: /Long reasoning/ });
   const chinese = stepList.getByRole('button', { name: /先检查收到的参数/ });
   const read = stepList.getByRole('button', { name: /read.*sample\.txt/ });
-  const failed = stepList.getByRole('button', { name: /bash.*short.*failed/i });
+  const failed = stepList.getByRole('button', { name: /failed.*bash.*short/i });
   for (const button of [english, chinese, read, failed]) {
     await expect(button).toHaveAttribute('aria-expanded', 'false');
     const box = await button.boundingBox();
@@ -1152,13 +1180,16 @@ await withAcceptanceCleanup(async () => {
   assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 375);
   await page.screenshot({ path: join(work, 'mobile-image.png') });
   await openHistory('tool');
-  await expect(historyGroup).toHaveAttribute('aria-expanded', 'true');
+  await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
+  await historyGroup.tap();
   await expect(historyGroup).toContainText('1 tool call');
   await expect(historyGroup).not.toContainText(/took|\$|t\/s/);
   await expect(historyGroup.locator('..').getByRole('button', { name: /read.*sample\.txt/ })).toBeVisible();
   for (const [id, notice] of [['error', /Fixture provider failed/], ['aborted', 'Stopped'], ['length', /output limit was reached/i]]) {
     const history = await openHistory(id);
-    await expect(historyGroup).toHaveAttribute('aria-expanded', 'true');
+    await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
+    await expect(history.getByText(notice, { exact: typeof notice === 'string' })).toBeVisible();
+    await historyGroup.tap();
     const explanation = historyGroup.locator('..').getByRole('button', { name: /Partial explanation before the tool/ });
     await expect(explanation).toHaveAttribute('aria-expanded', 'false');
     await expect(explanation.getByText('Partial explanation before the tool', { exact: true })).toBeVisible();
@@ -1167,8 +1198,10 @@ await withAcceptanceCleanup(async () => {
   }
   for (const [severity, notice] of [['error', /Interrupted while generating edit/], ['aborted', 'Stopped']]) {
     const history = await openHistory(`unrun-${severity}`);
+    await expect(historyGroup).toHaveAttribute('aria-expanded', 'false');
+    await historyGroup.tap();
     const edit = history.getByRole('button', { name: /edit.*unrun\.txt/ });
-    await checkRepair(`${severity}: unexecuted edit reports it did not run`, () => expect(edit).toContainText('Did not run'));
+    await checkRepair(`${severity}: unexecuted edit reports it did not run`, () => expect(edit.getByRole('img', { name: 'Did not run' })).toBeVisible());
     await edit.click();
     await checkRepair(`${severity}: expanded edit has arguments and one interruption notice`, async () => {
       const editStep = edit.locator('xpath=../..');

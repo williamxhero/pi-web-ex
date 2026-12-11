@@ -420,6 +420,26 @@ test("a pending edit previews its edits as a diff until the result's diff replac
   assert.ok(!error.includes("const a = 2;"));
 });
 
+test("streaming process steps start folded and tool icons lead their rows", () => {
+  const block = { type: "toolCall", toolCallId: "check", toolName: "read", input: { path: "a.txt" } };
+  const message = { role: "assistant", content: [{ type: "thinking", thinking: "Inspect it" }, block] };
+  for (const [status, label, result] of [
+    ["running", "Running", null],
+    ["done", "Complete", { isError: false }],
+    ["failed", "Failed", { isError: true }],
+  ]) {
+    const html = renderMessage(message, {
+      inProcess: true, isStreaming: !result,
+      toolClocks: !result ? new Map([["check", { startedAt: Date.now() }]]) : undefined,
+      toolResults: result ? new Map([["check", { ...result, content: [] }]]) : undefined,
+    });
+    assert.equal((html.match(/aria-expanded="false"/g) ?? []).length, 2);
+    assert.match(html, new RegExp(`<button[^>]*><span class="process-tool-status" data-status="${status}" role="img" aria-label="${label}"`));
+    assert.match(html, status === "running" ? /class="sidebar-spin"/ : /<circle /);
+    assert.ok(!textOf(html).includes(label));
+  }
+});
+
 test("an edit in an aborted or failed message shows its arguments and no diff preview", () => {
   const block = {
     type: "toolCall",
@@ -436,7 +456,8 @@ test("an edit in an aborted or failed message shows its arguments and no diff pr
     const html = renderMessage({ ...message, stopReason, errorMessage: "boom" }, options);
     assert.doesNotMatch(html, diffMarkup, stopReason);
     const text = textOf(html);
-    assert.match(text, /Did not run/, stopReason);
+    assert.match(html, /data-status="skipped" role="img" aria-label="Did not run"/, stopReason);
+    assert.doesNotMatch(text, /Did not run/, stopReason);
     assert.match(text, /"oldText": "const a = 1;"/, stopReason);
     assert.match(text, /"newText": "const a = 2;"/, stopReason);
   }

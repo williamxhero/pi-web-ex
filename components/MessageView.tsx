@@ -7,6 +7,7 @@ import { SessionReferenceBlock } from "./SessionReferenceBlock";
 import { EXPANDABLE_TITLE_STYLE, ExpandableBlock } from "./ExpandableBlock";
 import { splitSessionReferences } from "@/lib/session-reference-block";
 import { ImagePreview } from "./ImagePreview";
+import { SpinnerIcon } from "./SidebarIcons";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
@@ -166,10 +167,8 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
-  /** The group header describes this block while its detail is shown in place. */
   inProcess?: boolean;
   processMessageKey?: string;
-  currentProcessBlock?: AssistantContentBlock;
   hideAssistantHeader?: boolean;
   toolsNotRun?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
@@ -276,12 +275,12 @@ function haveSameRelevantToolEntries<T>(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, currentProcessBlock, hideAssistantHeader, showReplyMetrics, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, revealCustom, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, finalAnswer, onCompact, isCompacting, compactError }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, inProcess, processMessageKey, hideAssistantHeader, showReplyMetrics, toolsNotRun, toolResults, toolClocks, modelNames, cwd, onOpenFile, onOpenSubagent, entryId, searchBlock, revealCustom, onFork, forkEntryId, forking, onEditContent, onCancelEdit, isEditing, showTimestamp, prevTimestamp, sessionId, writtenFiles, turnDurationMs, finalAnswer, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forkEntryId={entryId ?? forkEntryId} forking={forking} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} currentProcessBlock={currentProcessBlock} hideAssistantHeader={hideAssistantHeader} showReplyMetrics={showReplyMetrics} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} finalAnswer={finalAnswer} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} inProcess={inProcess} processMessageKey={processMessageKey} hideAssistantHeader={hideAssistantHeader} showReplyMetrics={showReplyMetrics} toolsNotRun={toolsNotRun} toolResults={toolResults} toolClocks={toolClocks} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} finalAnswer={finalAnswer} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -303,7 +302,6 @@ export const MessageView = memo(function MessageView({ message, isStreaming, inP
     && prev.isStreaming === next.isStreaming
     && prev.inProcess === next.inProcess
     && prev.processMessageKey === next.processMessageKey
-    && prev.currentProcessBlock === next.currentProcessBlock
     && prev.hideAssistantHeader === next.hideAssistantHeader
     && prev.showReplyMetrics === next.showReplyMetrics
     && prev.toolsNotRun === next.toolsNotRun
@@ -619,7 +617,6 @@ function AssistantMessageView({
   isStreaming,
   inProcess,
   processMessageKey,
-  currentProcessBlock,
   hideAssistantHeader,
   showReplyMetrics,
   toolsNotRun,
@@ -645,7 +642,6 @@ function AssistantMessageView({
   isStreaming?: boolean;
   inProcess?: boolean;
   processMessageKey?: string;
-  currentProcessBlock?: AssistantContentBlock;
   hideAssistantHeader?: boolean;
   showReplyMetrics?: boolean;
   toolsNotRun?: boolean;
@@ -722,7 +718,7 @@ function AssistantMessageView({
 
   const modelName = message.provider && message.model ? getModelDisplayName(message.provider, message.model, modelNames) : message.model;
   const metricsBlock = inProcess && showReplyMetrics && !isStreaming
-    ? blocks.find((block) => block !== currentProcessBlock && (block.type !== "image" || imageSrc(block)))
+    ? blocks.find((block) => block.type !== "image" || imageSrc(block))
     : undefined;
   const usageStats = message.usage ? formatUsage(message.usage) : [];
   const processMetrics = metricsBlock ? { model: modelName, stats: usageStats } : undefined;
@@ -810,7 +806,7 @@ function AssistantMessageView({
         {/* Not keyed by the entry id: a message of this run gets one when the file is
             read again, and its blocks keep their state across that read (#1184). */}
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} processMetrics={block === metricsBlock ? processMetrics : undefined} currentProcess={block === currentProcessBlock} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={toolsNotRun || aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={originalIndex} block={block} inProcess={inProcess} processMessageKey={processMessageKey} processMetrics={block === metricsBlock ? processMetrics : undefined} searchTarget={block === searchBlock} toolResults={toolResults} toolsNotRun={toolsNotRun || aborted || providerError !== null} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} toolClocks={toolClocks} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
         ))}
       </div>
 
@@ -941,28 +937,28 @@ function AssistantMessageView({
 
 type ProcessDisclosure = Parameters<typeof useProcessDisclosure>[0];
 
-function BlockView({ block, inProcess, processMessageKey, processMetrics, currentProcess, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; processMessageKey?: string; processMetrics?: { model?: string; stats: StatPart[] }; currentProcess?: boolean; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, inProcess, processMessageKey, processMetrics, searchTarget, toolResults, toolsNotRun, isStreaming, streamingDuration, toolCallDurations, toolClocks, cwd, onOpenFile, onOpenSubagent, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; inProcess?: boolean; processMessageKey?: string; processMetrics?: { model?: string; stats: StatPart[] }; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; toolClocks?: ToolClocks; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   const { t } = useI18n();
   const disclosure = inProcess ? { sessionId, entryId, pendingId: processMessageKey, part: `block:${blockIndex}` } : undefined;
   if (block.type === "text") {
     const text = <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
-    return inProcess && !currentProcess
+    return inProcess
       ? <ProcessStep label={t("chat.processText")} preview={getThinkingPreview(block.text)} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{text}</ProcessStep>
       : text;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} duration={streamingDuration} processMetrics={processMetrics} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
+    return <ThinkingBlock block={block as ThinkingContent} inProcess={inProcess} disclosure={disclosure} reveal={searchTarget} duration={streamingDuration} processMetrics={processMetrics} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} inProcess={inProcess} processMetrics={processMetrics} disclosure={disclosure} currentProcess={currentProcess} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
+    return <ToolCallBlock block={tc} inProcess={inProcess} processMetrics={processMetrics} disclosure={disclosure} reveal={searchTarget} result={result} notRun={toolsNotRun} duration={duration} clock={toolClocks?.get(tc.toolCallId)} onOpenSubagent={onOpenSubagent} />;
   }
   const src = imageSrc(block);
   if (!src) return null;
   const image = <div data-search-target={searchTarget || undefined}><AssistantImage src={src} /></div>;
-  return inProcess && !currentProcess ? <ProcessStep label={t("chat.responseImage")} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
+  return inProcess ? <ProcessStep label={t("chat.responseImage")} metrics={processMetrics} reveal={searchTarget} disclosure={disclosure}>{image}</ProcessStep> : image;
 }
 
 function ProcessStep({ label, preview, metrics, reveal, disclosure, children }: { label: string; preview?: string; metrics?: { model?: string; stats: StatPart[] }; reveal?: boolean; disclosure?: ProcessDisclosure; children: ReactNode }) {
@@ -1028,11 +1024,10 @@ function ThinkingText({ text: rawText }: { text: string }) {
   return pieces.map((piece, index) => <div key={index}>{piece.text}</div>);
 }
 
-export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, reveal, duration, processMetrics, sessionId, entryId, blockIndex }: {
+export function ThinkingBlock({ block, inProcess, disclosure, reveal, duration, processMetrics, sessionId, entryId, blockIndex }: {
   block: ThinkingContent;
   inProcess?: boolean;
   disclosure?: ProcessDisclosure;
-  currentProcess?: boolean;
   reveal?: boolean;
   duration?: number;
   processMetrics?: { model?: string; stats: StatPart[] };
@@ -1041,8 +1036,7 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
   blockIndex: number;
 }) {
   const { t } = useI18n();
-  const [userExpanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !inProcess && isThinkingExpandedByDefault() });
-  const expanded = currentProcess || userExpanded;
+  const [expanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !inProcess && isThinkingExpandedByDefault() });
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1098,7 +1092,7 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
     };
   }, [expanded, block.deferred, content, sessionId, entryId, blockIndex]);
 
-  if (inProcess && !currentProcess) {
+  if (inProcess) {
     return (
       <div className="process-step">
         <button type="button" className="process-step-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -1127,7 +1121,7 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
       fontSize: "calc(11px + var(--chat-font-size-offset, 0px))",
       lineHeight: 1.5,
     }}>
-      {!currentProcess && <button
+      <button
         type="button"
         aria-expanded={expanded}
         aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`}
@@ -1156,7 +1150,7 @@ export function ThinkingBlock({ block, inProcess, disclosure, currentProcess, re
             {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
           </span>
         )}
-      </button>}
+      </button>
       {expanded && (
         <div
           style={{
@@ -1215,11 +1209,32 @@ export function ToolClockTime({ clock, className }: { clock: ToolClock; classNam
   return <span className={className} style={className ? undefined : { fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{formatToolDuration(ms)}</span>;
 }
 
+function ProcessToolStatus({ status }: { status: "running" | "done" | "failed" | "skipped" }) {
+  const { t } = useI18n();
+  const labels = {
+    running: "chat.processToolRunning",
+    done: "chat.processToolDone",
+    failed: "chat.processToolFailed",
+    skipped: "chat.processToolNotRun",
+  } as const;
+  const label = t(labels[status]);
+  return (
+    <span className="process-tool-status" data-status={status} role="img" aria-label={label} title={label}>
+      {status === "running" ? <SpinnerIcon size={14} /> : (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" />
+          <path d={status === "done" ? "m7.5 12 3 3 6-6" : status === "failed" ? "m9 9 6 6m0-6-6 6" : "M8 12h8"} />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 // `resultFooter` is drawn under the result, so only while the card is expanded:
 // what it offers acts on the result the reader is looking at.
 // `notRun`: the message ended aborted or in an error, so pi ran none of its
 // calls and no result will come (pi-agent-core's agent loop).
-function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentProcess, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; processMetrics?: { model?: string; stats: StatPart[] }; disclosure?: ProcessDisclosure; currentProcess?: boolean; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
+function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, result, notRun, duration, clock, onOpenSubagent, resultFooter }: { block: ToolCallContent; inProcess?: boolean; processMetrics?: { model?: string; stats: StatPart[] }; disclosure?: ProcessDisclosure; reveal?: boolean; result?: ToolResultMessage; notRun?: boolean; duration?: number; clock?: ToolClock; onOpenSubagent?: (sessionId: string, label: string) => void; resultFooter?: ReactNode }) {
   const { t } = useI18n();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
@@ -1234,8 +1249,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
     status: webCardStatus,
     ...(result ? { result: { content: result.content, details: result.details } } : {}),
   }), [block.toolCallId, block.toolName, block.input, webCardStatus, result]);
-  const [userExpanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !disclosure && isToolCallExpanded(block.toolCallId) });
-  const expanded = currentProcess || userExpanded;
+  const [expanded, setExpanded] = useProcessDisclosure({ ...disclosure, reveal, defaultExpanded: !disclosure && isToolCallExpanded(block.toolCallId) });
   const toggleExpanded = () => {
     const next = !expanded;
     if (!disclosure) setToolCallExpanded(block.toolCallId, next);
@@ -1293,6 +1307,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
   const isError = (result?.isError ?? false)
     || (isApplyPatchToolName(block.toolName) && applyPatchResultHasFailures(result?.details));
+  const status = didNotRun ? "skipped" : isRunning || isStreamingInput ? "running" : isError ? "failed" : result ? "done" : null;
   const subagent = isSubagentToolDetails(result?.details) ? result.details : null;
   const imageUnsupportedBy = readImageUnsupportedModel(block.toolName, result?.details);
   const codemodeCallCount = codemode ? codemode.calls.length + codemode.omitted : 0;
@@ -1302,9 +1317,9 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
 
   return (
     <div
-      className={inProcess && !currentProcess ? "process-step" : undefined}
+      className={inProcess ? "process-step" : undefined}
       data-search-target={reveal || undefined}
-      style={inProcess && !currentProcess ? undefined : {
+      style={inProcess ? undefined : {
         borderRadius: 7,
         overflow: "hidden",
         fontSize: 12,
@@ -1314,7 +1329,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
     >
       {/* ── Tool call header ── */}
       <div style={{ display: "flex", alignItems: "stretch", minWidth: 0 }}>
-        {!currentProcess && <button
+        <button
           type="button"
           aria-expanded={expanded}
           onClick={toggleExpanded}
@@ -1334,6 +1349,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
             textAlign: "left",
           }}
         >
+          {inProcess && status && <ProcessToolStatus status={status} />}
           <span
             title={mcpLabel ? block.toolName : undefined}
             className={inProcess ? "process-step-tool-name" : undefined}
@@ -1349,9 +1365,6 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
           <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
             {isStreamingInput ? t("chat.generatingToolInput") : inputPreview}
           </span>
-          {inProcess && (isError || didNotRun) ? <span className="process-step-failed">{t(didNotRun ? "chat.processToolNotRun" : "chat.processToolFailed")}</span> : null}
-          {inProcess && isRunning && <span className="process-step-metric">{t("chat.processToolRunning")}</span>}
-          {inProcess && !isRunning && !isError && result && <span className="process-step-metric">{t("chat.processToolDone")}</span>}
           {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} />}
           {codemodeCallCount > 0 && (
             <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
@@ -1365,7 +1378,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, currentPr
             <ToolClockTime key={"startedAt" in clock ? clock.startedAt : "ended"} clock={clock} />
           )}
           <ProcessStepChevron expanded={expanded} />
-        </button>}
+        </button>
         {subagent && onOpenSubagent && <OpenSubagentButton subagent={subagent} onOpenSubagent={onOpenSubagent} />}
       </div>
 

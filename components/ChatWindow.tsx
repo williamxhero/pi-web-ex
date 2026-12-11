@@ -23,7 +23,6 @@ import { splitNoticeLinks, splitNoticeText } from "@/lib/notice-text";
 import { EXTENSION_DIALOG_BASE_WIDTH, fitExtensionDialogWidth } from "@/lib/extension-dialog-fit";
 import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
 import {
-  collapsesProcessDetails,
   countToolCallBlocks,
   getDisplayableAssistantBlocks,
   getTurnAnchors,
@@ -242,11 +241,11 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-function ProcessDetailsGroup({ activity, liveMetrics, foldedToolClock, messageCount = 0, toolCallCount = 0, durationMs, cost, cacheMisses, sessionId, turnEntryId, turnKey, running, defaultExpanded = false, reveal = false, children, t }: { activity?: ReactNode; liveMetrics?: ReactNode; foldedToolClock?: ReactNode; messageCount?: number; toolCallCount?: number; durationMs?: number; cost?: number; cacheMisses?: CacheMissSummary; sessionId?: string; turnEntryId?: string; turnKey?: string; running?: boolean; defaultExpanded?: boolean; reveal?: boolean; children?: ReactNode; t: Translate }) {
+function ProcessDetailsGroup({ activity, liveMetrics, foldedToolClock, messageCount = 0, toolCallCount = 0, durationMs, cost, cacheMisses, sessionId, turnEntryId, turnKey, running, showPendingActivity, reveal = false, children, t }: { activity?: ReactNode; liveMetrics?: ReactNode; foldedToolClock?: ReactNode; messageCount?: number; toolCallCount?: number; durationMs?: number; cost?: number; cacheMisses?: CacheMissSummary; sessionId?: string; turnEntryId?: string; turnKey?: string; running?: boolean; showPendingActivity?: boolean; reveal?: boolean; children?: ReactNode; t: Translate }) {
   // A completed answer gets its own disclosure choice after the live turn ends.
   const [expanded, setExpanded] = useProcessDisclosure({
     sessionId, entryId: turnEntryId, pendingId: turnKey,
-    part: running ? "live-process" : "process", defaultExpanded, reveal,
+    part: running ? "live-process" : "process", reveal,
   });
   return (
     <div className={processMetricsStyles.header} style={{ marginBottom: 14 }}>
@@ -293,6 +292,9 @@ function ProcessDetailsGroup({ activity, liveMetrics, foldedToolClock, messageCo
       {expanded && (
         <div style={{ marginTop: 8 }}>
           {children}
+          {showPendingActivity && activity && (
+            <div className="process-pending-activity" role="status">{activity}</div>
+          )}
         </div>
       )}
     </div>
@@ -1323,6 +1325,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 // processViews also holds the notice lines of steps that show nothing else.
                 let processMessageCount = 0;
                 let processToolCount = 0;
+                let hasRunningStep = false;
                 let processRefIdx: number | undefined;
                 let revealProcess = false;
                 const appendCustomStep = (processIdx: number) => {
@@ -1357,6 +1360,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   }
                   processRefIdx ??= visibleRefIndexByMessage.get(processIdx);
                   processToolCount += countToolCallBlocks(blocks);
+                  if (isLiveTail && visibleAgentPhase?.kind === "running_tools" && !hasRunningStep) {
+                    hasRunningStep = blocks.some((block) => block.type === "toolCall"
+                      && visibleAgentPhase.tools.some((tool) => tool.id === block.toolCallId));
+                  }
                   processMessageCount += 1;
                   revealProcess ||= Boolean(pendingSearchScroll && entryIds[processIdx] === pendingSearchScroll.entryId && (!searchBlock || blocks.includes(searchBlock)));
                   processViews.push(renderMessage(processIdx, {
@@ -1394,7 +1401,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 const showProcessGroup = isLiveTail || processMessageCount > 0;
                 if (!showProcessGroup) rendered.push(...processViews);
                 else {
-                  const answered = !isLiveTail && collapsesProcessDetails(finalAnswerMessage);
                   const turnEntryId = hasAnchor
                     ? entryIds[groupStartIdx] ?? liveUserEntryIds.get(messages[groupStartIdx])
                     : earlierPromptId ?? entryIds[groupStartIdx];
@@ -1420,12 +1426,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                         turnEntryId={turnEntryId}
                         turnKey={messageKeys[groupStartIdx]}
                         running={agentRunning && endIdx === messages.length && userIdx === lastAnchorIdx}
-                        defaultExpanded={!answered}
+                        showPendingActivity={isLiveTail && !hasStreamingContent && !hasRunningStep}
                         reveal={revealProcess}
                         t={t}
                       >
                         {processViews}
-                        {isLiveTail && <StreamingReply store={streamingStore} part="process" toolResults={toolResultsMap} toolClocks={toolClocks} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />}
+                        {isLiveTail && hasStreamingContent && <StreamingReply store={streamingStore} part="process" toolResults={toolResultsMap} toolClocks={toolClocks} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />}
                       </ProcessDetailsGroup>
                     </div>,
                   );
@@ -1461,8 +1467,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               if (openTail && messages.length === 0) {
                 rendered.push(<ProcessDetailsGroup key="unanchored-live-process" activity={<LiveProcessActivity store={streamingStore} phase={visibleAgentPhase} waitingForUser={extensionUiWaiting} t={t} />}
                   liveMetrics={<LiveProcessHeaderMetrics store={streamingStore} phase={visibleAgentPhase} modelNames={modelNames} t={t} />}
-                  foldedToolClock={<SingleToolClock phase={visibleAgentPhase} toolClocks={toolClocks} />} defaultExpanded t={t}>
-                  <StreamingReply store={streamingStore} part="process" toolResults={toolResultsMap} toolClocks={toolClocks} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />
+                  foldedToolClock={<SingleToolClock phase={visibleAgentPhase} toolClocks={toolClocks} />} showPendingActivity={!hasStreamingContent} t={t}>
+                  {hasStreamingContent && <StreamingReply store={streamingStore} part="process" toolResults={toolResultsMap} toolClocks={toolClocks} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />}
                 </ProcessDetailsGroup>);
               }
               if (openTail && isStreaming && hasStreamingContent) {
@@ -1692,7 +1698,6 @@ const StreamingReply = memo(function StreamingReply({ store, part, onCommit, too
   const content = inProcess ? processBlocks : answerBlocks;
   if (inProcess && content.length === 0) return null;
   return <MessageView key={streamRateKey(message)} message={{ ...message, content }} toolResults={toolResults} toolClocks={toolClocks} isStreaming
-    currentProcessBlock={inProcess ? message.content.at(-1) : undefined}
     inProcess={inProcess} hideAssistantHeader
     modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />;
 });

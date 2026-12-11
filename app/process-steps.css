@@ -124,13 +124,28 @@
   white-space: nowrap;
 }
 
-.process-step-metric,
-.process-step-failed {
+.process-step-metric {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
 
-.process-step-failed {
+.process-pending-activity {
+  padding: 6px;
+  color: var(--text-muted);
+  font-size: calc(12px + var(--chat-font-size-offset, 0px));
+  overflow-wrap: anywhere;
+}
+
+.process-tool-status {
+  display: inline-flex;
+  flex: none;
+}
+
+.process-tool-status[data-status="done"] {
+  color: var(--success);
+}
+
+.process-tool-status[data-status="failed"] {
   color: var(--danger);
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useState } from "react";
+import { hasVisibleStreamingContent } from "@/lib/message-display";
 import type { StreamingState, StreamingStore } from "@/lib/streaming-message";
 
 /**
@@ -23,5 +24,5 @@ export function useStreamingSelector<T>(store: StreamingStore, select: (state: S
 }
 
 export const selectIsStreaming = (state: StreamingState) => state.isStreaming;
-export const selectHasStreamingContent = (state: StreamingState) => Boolean(state.streamingMessage?.content.length);
+export const selectHasStreamingContent = (state: StreamingState) => hasVisibleStreamingContent(state.streamingMessage);
 export const selectStreamingMessage = (state: StreamingState) => state.streamingMessage;
