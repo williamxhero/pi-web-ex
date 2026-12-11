@@ -55,63 +55,84 @@
   margin-inline-start: auto;
 }
 
+/* One segmented strip per step. Keep elapsed time in the row even when
+   the usage figures move into the expanded body on narrow screens. */
+.process-step-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  margin-inline-start: auto;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: max(10px, calc(10px + var(--chat-font-size-offset, 0px) * 0.5));
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The live clock can render nothing until it reaches its first tick. */
+.process-step-meta:empty,
+.process-step-details-metrics {
+  display: none;
+}
+
 .process-step-metrics {
   display: flex;
-  align-items: center;
-  max-inline-size: 55%;
   min-width: 0;
-  margin-inline-start: auto;
-  overflow: hidden;
-  color: var(--text-dim);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
 
-.process-step-metrics > span {
-  display: flex;
-  min-width: 0;
-  align-items: center;
+.process-step-metrics > span,
+.process-step-meta > .process-step-metric {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  padding-inline: 4px;
 }
 
-.process-step-metrics > span + span::before {
-  content: "";
-  height: 0.8em;
-  margin-inline: 0.55em;
+.process-step-metrics > span + span,
+.process-step-meta > span + span {
   border-inline-start: 1px solid var(--border);
 }
 
 .process-step-metrics > .process-step-model {
   display: block;
-  flex: 0 1 auto;
+  max-inline-size: clamp(72px, 15cqi, 112px);
   overflow: hidden;
   text-overflow: ellipsis;
+  background: var(--bg-subtle);
+  font-weight: 500;
 }
 
-.process-step-toggle > .process-step-metrics ~ .process-step-chevron {
+.process-step-toggle > .process-step-meta:not(:empty) + .process-step-chevron {
   margin-inline-start: 0;
 }
 
-.process-step-details-metrics {
-  display: none;
-}
-
 @container (max-width: 540px) {
-  .process-step-toggle > .process-step-metrics {
+  .process-step-toggle .process-step-metrics,
+  .process-step-toggle > .process-step-meta:not(:has(> .process-step-metric)) {
     display: none;
   }
 
-  .process-step-toggle > .process-step-metrics ~ .process-step-chevron {
-    margin-inline-start: auto;
+  .process-step-meta > .process-step-metrics + .process-step-metric {
+    border-inline-start: 0;
   }
 
   .process-step-details-metrics {
     display: flex;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin: 4px 0 6px;
+  }
+
+  .process-step-details-metrics .process-step-metrics {
     flex-wrap: wrap;
-    row-gap: 4px;
-    max-inline-size: none;
-    margin: 0;
-    padding: 4px 6px;
+  }
+
+  .process-step-details-metrics .process-step-model {
+    max-inline-size: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -127,6 +148,12 @@
 .process-step-metric {
   flex: none;
   font-variant-numeric: tabular-nums;
+}
+
+/* Tool cards outside a process group retain their regular unboxed label. */
+button > .process-step-metric {
+  font-size: 11px;
+  color: var(--text-dim);
 }
 
 .process-pending-activity {

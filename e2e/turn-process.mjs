@@ -78,6 +78,7 @@ await withAcceptanceCleanup(async () => {
     baseUrl: `http://127.0.0.1:${providerPort}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
     models: [
       { id: 'process', name: 'Process fixture', input: ['text', 'image'], cost: { input: 2, output: 4, cacheRead: 3, cacheWrite: 8 } },
+      { id: 'long-name', name: 'Process fixture with a very long model name', input: ['text'] },
       { id: 'final', name: 'Final fixture', input: ['text'] },
     ],
   } } }));
@@ -195,10 +196,10 @@ await withAcceptanceCleanup(async () => {
         text('先检查收到的参数。'.repeat(30) + '\n\n[Independent link](https://example.com/)'),
         tool,
         { ...tool, id: 'history-failed', name: 'bash', arguments: { command: 'short' } },
-      ], usage: usage(8400, 1300, 133000, 0, 0.25), stopReason: 'toolUse' },
-      { role: 'toolResult', toolCallId: 'history-read', toolName: 'read', content: [image, text('Only the read output')], isError: false },
-      { content: [{ ...tool, id: 'history-diff', name: 'edit', arguments: { path: 'sample.txt' } }], stopReason: 'toolUse' },
-      { role: 'toolResult', toolCallId: 'history-diff', toolName: 'edit', content: [text('Edited sample.txt')], details: { diff: '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-Before change\n+After change\n' }, isError: false },
+      ], usage: usage(8400, 1300, 133000, 0, 0.25), durationMs: 3000, stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: 'history-read', toolName: 'read', content: [image, text('Only the read output')], durationMs: 500, isError: false },
+      { model: 'long-name', content: [{ ...tool, id: 'history-diff', name: 'edit', arguments: { path: 'sample.txt' } }], usage: usage(300, 70, 118000, 1400, 0.015), stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: 'history-diff', toolName: 'edit', content: [text('Edited sample.txt')], durationMs: 1200, details: { diff: '--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-Before change\n+After change\n' }, isError: false },
       { role: 'toolResult', toolCallId: 'history-failed', toolName: 'bash', content: [text('Partial output before failure\nFixture tool failed')], isError: true },
       { role: 'custom', customType: 'fixture-notice', content: 'Notification between tools and answer', display: true },
       { content: [text('Continued to the final answer')] },
@@ -323,6 +324,18 @@ await withAcceptanceCleanup(async () => {
     await expect(steps.getByTitle('Copy message')).toHaveCount(0);
     await activate(explanation);
     const replyMetrics = replyRow.locator('[data-process-step-metrics]');
+    const editRow = steps.getByRole('button', { name: /edit.*sample\.txt/ });
+    await expect(editRow.locator('.process-step-meta > .process-step-metric')).toHaveText('1.2s');
+    await expect(steps.getByRole('button', { name: /read.*sample\.txt/ }).locator('.process-step-meta')).toHaveText('0.5s');
+    for (const row of [replyRow, editRow]) {
+      await checkRow(row, ['.process-step-preview', '.process-step-meta']);
+      assert.ok(await row.evaluate((button) => {
+        const strip = button.querySelector('.process-step-meta');
+        const css = getComputedStyle(strip);
+        return css.borderTopWidth === '1px' && parseFloat(css.fontSize) < parseFloat(getComputedStyle(button).fontSize)
+          && strip.scrollWidth <= strip.clientWidth && strip.getBoundingClientRect().height <= 20;
+      }));
+    }
     if (mobile) {
       await checkRow(replyRow, ['.process-step-preview']);
       assert.ok(await replyRow.locator('.process-step-preview').evaluate((preview) => preview.clientWidth > 90));
@@ -331,11 +344,27 @@ await withAcceptanceCleanup(async () => {
       const details = replyRow.locator('..').locator('.process-step-details-metrics');
       await expect(details).toBeVisible();
       await expect(details).toContainText(/Process fixture.*8\.4k.*1\.3k.*R133k/);
+      assert.ok(await details.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await expect(replyRow.locator('..').locator('.process-step-thinking')).toContainText('Long reasoning');
+      await page.screenshot({ path: join(work, 'mobile-step-details.png') });
       await activate(replyRow);
     } else {
       await expect(replyMetrics).toContainText(/Process fixture.*8\.4k.*1\.3k.*R133k/);
       await checkRow(replyRow, ['.process-step-preview', '[data-process-step-metrics]']);
-      assert.equal(await replyMetrics.locator(':scope > span').nth(1).evaluate((part) => getComputedStyle(part, '::before').borderInlineStartWidth), '1px');
+      assert.equal(await replyMetrics.locator(':scope > span').nth(1).evaluate((part) => getComputedStyle(part).borderInlineStartWidth), '1px');
+      await expect(editRow.locator('.process-step-meta')).toContainText(/Process fixture.*R118k.*W1\.4k.*1\.2s/);
+      const longModel = editRow.locator('.process-step-model');
+      await expect(longModel).toHaveAttribute('title', 'Process fixture with a very long model name');
+      assert.ok(await longModel.evaluate((model) => model.scrollWidth > model.clientWidth && getComputedStyle(model).textOverflow === 'ellipsis'));
+      assert.ok(await editRow.evaluate((button) => {
+        const step = button.closest('.process-step');
+        const original = step.style.cssText;
+        try {
+          step.style.width = '541px';
+          step.style.setProperty('--chat-font-size-offset', '10px');
+          return button.scrollWidth <= button.clientWidth && button.querySelector('.process-step-preview').clientWidth > 50;
+        } finally { step.style.cssText = original; }
+      }));
     }
     await expect(steps.getByText('$0.2500', { exact: true })).toHaveCount(1);
     await page.screenshot({ path: join(work, `history-steps-${width}.png`) });

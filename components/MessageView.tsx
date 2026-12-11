@@ -978,12 +978,18 @@ function ProcessStep({ label, metrics, reveal, disclosure, children }: { label: 
   );
 }
 
-function InlineProcessStepMetrics({ metrics, details }: { metrics: { model?: string; stats: StatPart[] }; details?: boolean }) {
-  if (!metrics.model && metrics.stats.length === 0) return null;
+function InlineProcessStepMetrics({ metrics, details, children }: { metrics?: { model?: string; stats: StatPart[] }; details?: boolean; children?: ReactNode }) {
+  const hasUsage = metrics && (metrics.model || metrics.stats.length > 0);
+  if (!hasUsage && !children) return null;
   return (
-    <span className={details ? "process-step-metrics process-step-details-metrics" : "process-step-metrics"} data-process-step-metrics={details ? undefined : true}>
-      {metrics.model && <span className="process-step-model" title={metrics.model}>{metrics.model}</span>}
-      {metrics.stats.map((part, index) => <span key={index}><UsagePart part={part} /></span>)}
+    <span className={details ? "process-step-meta process-step-details-metrics" : "process-step-meta"}>
+      {hasUsage && (
+        <span className="process-step-metrics" data-process-step-metrics={details ? undefined : true}>
+          {metrics.model && <span className="process-step-model" title={metrics.model}>{metrics.model}</span>}
+          {metrics.stats.map((part, index) => <span key={index}><UsagePart part={part} /></span>)}
+        </span>
+      )}
+      {children}
     </span>
   );
 }
@@ -1097,8 +1103,9 @@ export function ThinkingBlock({ block, inProcess, disclosure, reveal, duration, 
         <button type="button" className="process-step-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <span>{t("i18n.thinking")}</span>
           {preview && <span className="process-step-preview">{preview}</span>}
-          {duration !== undefined && <span className="process-step-metric">{duration}s</span>}
-          {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} />}
+          <InlineProcessStepMetrics metrics={processMetrics}>
+            {duration !== undefined && <span className="process-step-metric">{duration}s</span>}
+          </InlineProcessStepMetrics>
           <ProcessStepChevron expanded={expanded} />
         </button>
         {expanded && <div className="process-step-body process-step-thinking" data-search-target={reveal || undefined}>
@@ -1313,6 +1320,21 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
   // Open requests render above the transcript while their tool rows can be folded.
   const showWebCard = webCard !== null && webCard.requestId === null && !webCardFailed && !isStreamingInput && !didNotRun;
   const inputPreview = patchLabel ?? (codemode ? codemodeScriptPreview(codemode.code) : toolInputPreview(block.input, resultPatchPath, block.toolName));
+  const toolStats = (codemodeCallCount > 0 || duration !== undefined || clock) && (
+    <>
+      {codemodeCallCount > 0 && (
+        <span className="process-step-metric">
+          {codemodeCallCount === 1 ? t("codemode.callCountOne") : t("codemode.callCount", { count: codemodeCallCount })}
+        </span>
+      )}
+      {duration !== undefined ? (
+        <span className="process-step-metric">{formatToolDuration(duration)}</span>
+      ) : clock && (
+        // A replayed start has a new clock and must not inherit a stale tick.
+        <ToolClockTime key={"startedAt" in clock ? clock.startedAt : "ended"} clock={clock} className="process-step-metric" />
+      )}
+    </>
+  );
 
   return (
     <div
@@ -1364,18 +1386,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
           <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
             {isStreamingInput ? t("chat.generatingToolInput") : inputPreview}
           </span>
-          {processMetrics && <InlineProcessStepMetrics metrics={processMetrics} />}
-          {codemodeCallCount > 0 && (
-            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-              {codemodeCallCount === 1 ? t("codemode.callCountOne") : t("codemode.callCount", { count: codemodeCallCount })}
-            </span>
-          )}
-          {duration !== undefined ? (
-            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{formatToolDuration(duration)}</span>
-          ) : clock && (
-            // Keyed by the start: a reconnect's replayed start gives a new one, and a stale tick would count from it.
-            <ToolClockTime key={"startedAt" in clock ? clock.startedAt : "ended"} clock={clock} />
-          )}
+          {inProcess ? <InlineProcessStepMetrics metrics={processMetrics}>{toolStats}</InlineProcessStepMetrics> : toolStats}
           <ProcessStepChevron expanded={expanded} />
         </button>
         {subagent && onOpenSubagent && <OpenSubagentButton subagent={subagent} onOpenSubagent={onOpenSubagent} />}
