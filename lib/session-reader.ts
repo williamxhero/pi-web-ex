@@ -1005,6 +1005,26 @@ export interface BuildSessionContextOptions {
   sessionId?: string;
 }
 
+/**
+ * Entries a branch's `context_edit` with a null replacement removes from model
+ * context (`SessionManager.buildSessionProjection`). The transcript follows the
+ * same rule, so an attempt the model never had is not shown as history; an edit
+ * that replaces an entry instead leaves it on screen, since the model did read
+ * a variant of it.
+ */
+function omittedOnBranch(entries: readonly SessionEntry[], leafId?: string | null): ReadonlySet<string> {
+  const omitted = new Set<string>();
+  if (!entries.some((entry) => entry.type === "context_edit")) return omitted;
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
+  let current = leafId ? byId.get(leafId) : entries[entries.length - 1];
+  while (current) {
+    if (current.type === "context_edit" && current.replacement === null) omitted.add(current.targetId);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return omitted;
+}
+
 export function buildSessionContext(
   entries: readonly SessionEntry[],
   leafId?: string | null,
@@ -1018,11 +1038,13 @@ export function buildSessionContext(
   );
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
   const pageContext = hasMore ? earlierPageContext(entries, sliced) : { turnsBefore: 0 };
+  const omitted = omittedOnBranch(entries, leafId);
 
   // Convert messages and their IDs together to keep fork/navigation targets aligned.
   const messages: AgentMessage[] = [];
   const entryIds: string[] = [];
   for (const entry of sliced) {
+    if (omitted.has(entry.id)) continue;
     const message = entryToUiMessage(entry, options);
     const m = options.omitInlineImages && message ? omitInlineImages(message) : message;
     if (m) {
