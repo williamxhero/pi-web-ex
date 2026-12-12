@@ -800,10 +800,24 @@ export class AgentSessionWrapper {
   private dropTrailingFailedAttempt(): void {
     const manager = this.inner.sessionManager;
     const branch = manager.getBranch();
-    // Usage, model changes, labels and our own custom entries can follow the
-    // failure; the attempt is the branch's last message.
-    let index = branch.length - 1;
-    while (index >= 0 && branch[index].type !== "message") index--;
+    // A compaction at the tip already replaced the transcript: what is under it is
+    // outside the model's context and the chat no longer shows it.
+    const stepToMessage = (index: number): number => {
+      while (index >= 0 && branch[index].type !== "message" && branch[index].type !== "compaction") index--;
+      return index;
+    };
+    let index = stepToMessage(branch.length - 1);
+    if (index < 0 || branch[index].type === "compaction") return;
+    // pi writes the failed request's own tool results after its message, and an
+    // unpaired result fails the next request (#11227): pi's retry omits them too.
+    const results: { id: string; toolCallId: string }[] = [];
+    while (index >= 0 && branch[index].type === "message") {
+      const entry = branch[index] as SessionMessageEntry;
+      if (entry.message.role !== "toolResult") break;
+      results.unshift({ id: entry.id, toolCallId: entry.message.toolCallId });
+      index = stepToMessage(index - 1);
+      if (index >= 0 && branch[index].type === "compaction") return;
+    }
     const entry = branch[index];
     if (!entry || entry.type !== "message") return;
     const message = entry.message;
@@ -811,10 +825,21 @@ export class AgentSessionWrapper {
     // A prompt sent before a run starts has already dropped it: the tip is our
     // own edit, and one is enough.
     if (branch.some((other) => other.type === "context_edit" && other.targetId === entry.id && other.replacement === null)) return;
-    manager.appendContextEdit(entry.id, null);
-    // pi's finalized transcript is its own copy: the edit is not in it until it is rebuilt.
-    this.inner.refreshContext();
-    this.emitPiWeb({ type: "history_omitted", entryIds: [entry.id] });
+    const callIds = new Set(message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])));
+    const targets = [entry.id, ...results.filter((result) => callIds.has(result.toolCallId)).map((result) => result.id)];
+    let appended = 0;
+    try {
+      for (const targetId of targets) {
+        manager.appendContextEdit(targetId, null);
+        appended++;
+      }
+      // pi's finalized transcript is its own copy: the edit is not in it until it is rebuilt.
+      this.inner.refreshContext();
+    } catch (error) {
+      // A failed write must not refuse the user's prompt; the next one retries.
+      console.error("[pi-web] could not drop the failed attempt:", error);
+    }
+    if (appended > 0) this.emitPiWeb({ type: "history_omitted", entryIds: targets });
   }
 
   /**

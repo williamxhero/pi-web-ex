@@ -1014,7 +1014,7 @@ export interface BuildSessionContextOptions {
  */
 function omittedOnBranch(entries: readonly SessionEntry[], leafId?: string | null): ReadonlySet<string> {
   const omitted = new Set<string>();
-  if (!entries.some((entry) => entry.type === "context_edit")) return omitted;
+  if (!entries.some((entry) => entry.type === "context_edit" && entry.replacement === null)) return omitted;
   const byId = new Map<string, SessionEntry>();
   for (const entry of entries) byId.set(entry.id, entry);
   let current = leafId ? byId.get(leafId) : entries[entries.length - 1];
