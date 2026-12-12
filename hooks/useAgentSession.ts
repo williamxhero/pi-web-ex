@@ -2017,6 +2017,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "prompt_error":
         addNotice({ type: "error", message: event.errorMessage || "Command failed" });
         break;
+      case "history_omitted": {
+        // A failed attempt the prompt just replaced: the server omitted it, so the
+        // next history read is what drops its row. Same read as the end of a run.
+        const sid = sessionIdRef.current;
+        if (sid && event.entryIds.length > 0) void loadSession(sid);
+        break;
+      }
       case "extension_error":
         addNotice({
           type: "error",

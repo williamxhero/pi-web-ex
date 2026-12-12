@@ -4,6 +4,7 @@ For transcript rendering, older-history loading and composer mechanics, see [cha
 
 ## Warm switching and historical views
 
+- A prompt sent after a request failed appends pi's `context_edit` with a `null` replacement for that assistant message and refreshes the context before the run starts; `history_omitted` makes the transcript read the history again at once, so the failed attempt's row disappears when the user sends rather than at the run's end. A steer, a follow-up, or a prompt beside a running session leaves the branch alone.
 - On a session switch, save the displayed live messages even if React has not painted the last event yet. Keep them after the bounded page’s last persisted entry, along with the last observed wait indicator. Restore them on first paint. A background disk read can update the separate latest page. Foreground history replaces overlapping rows in order at their shared entry ID, and a rejected or queued submission removes only its own optimistic bubble. The selected runtime still owns the actual running state.
 
 - The sidebar probes recently opened ordinary sessions by disk revision while visible and online. Recency and repeat visits rank candidates; pinning is only a tie-in, not admission. These read-only checks do not start a wrapper, mount a chat, or own its SSE. Side chats and subagents are not automatically warmed.
