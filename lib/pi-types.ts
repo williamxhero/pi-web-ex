@@ -233,6 +233,8 @@ export interface AgentSessionLike {
   readonly isRetrying?: boolean;
   setModel(model: ModelLike): Promise<void>;
   navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<NavigateTreeResult>;
+  /** Rebuilds the finalized transcript from the session manager's projection, as pi does after a context edit. */
+  refreshContext(): void;
   setThinkingLevel(level: string): void;
   compact(customInstructions?: string): Promise<unknown>;
   setSessionName(name: string): void;

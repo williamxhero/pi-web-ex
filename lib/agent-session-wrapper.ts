@@ -790,6 +790,34 @@ export class AgentSessionWrapper {
   }
 
   /**
+   * pi persists a request that failed as an assistant message with `stopReason: "error"`.
+   * pi's own retry and resume omit it with a context edit (`_omitRecoveryAttempt`), so the
+   * model never reads the failure back. The next prompt means the same thing: drop the
+   * attempt the request never finished. A steer or follow-up joins a run that is answering
+   * now, so the branch is left alone; a prompt that names a command (`/compact`) drops it too,
+   * since the failure is over either way.
+   */
+  private dropTrailingFailedAttempt(): void {
+    const manager = this.inner.sessionManager;
+    const branch = manager.getBranch();
+    // Usage, model changes, labels and our own custom entries can follow the
+    // failure; the attempt is the branch's last message.
+    let index = branch.length - 1;
+    while (index >= 0 && branch[index].type !== "message") index--;
+    const entry = branch[index];
+    if (!entry || entry.type !== "message") return;
+    const message = entry.message;
+    if (message.role !== "assistant" || message.stopReason !== "error") return;
+    // A prompt sent before a run starts has already dropped it: the tip is our
+    // own edit, and one is enough.
+    if (branch.some((other) => other.type === "context_edit" && other.targetId === entry.id && other.replacement === null)) return;
+    manager.appendContextEdit(entry.id, null);
+    // pi's finalized transcript is its own copy: the edit is not in it until it is rebuilt.
+    this.inner.refreshContext();
+    this.emitPiWeb({ type: "history_omitted", entryIds: [entry.id] });
+  }
+
+  /**
    * An assistant `message_end` with the notices pi's TUI shows under its
    * `notices.*` settings (#1265), as `transcriptNotices` beside the message.
    * The message itself is left alone: pi writes that object to the file.
@@ -1939,6 +1967,7 @@ export class AgentSessionWrapper {
         finishPrompt();
         if (!streamingBehavior) this.emit(this.promptDoneEvent());
       };
+      if (!streamingBehavior && !this.inner.isStreaming) this.dropTrailingFailedAttempt();
       const runPrompt = () => this.inner.prompt(promptMessage, {
         ...(promptImages?.length ? { images: promptImages } : {}),
         ...(streamingBehavior ? { streamingBehavior } : {}),

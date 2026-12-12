@@ -117,6 +117,8 @@ export type PiWebAgentEvent =
   | { type: "extension_error"; extensionPath: string; event: string; error: string }
   /** The entry pi appended for the user message just delivered (#1746). */
   | { type: "user_message_entry"; entryId: string; timestamp: unknown }
+  /** The transcript dropped these entries (a failed attempt the next prompt replaced); read the history again. */
+  | { type: "history_omitted"; entryIds: string[] }
   /** The output tail of a running `!` command. */
   | { type: "bash_output"; command: string; output: string }
   | { type: "editor_paste"; text: string }
