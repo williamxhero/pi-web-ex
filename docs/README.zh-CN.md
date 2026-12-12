@@ -66,6 +66,7 @@ pi-web update [--check] # 更新全局 npm 安装
 | `PI_WEB_SKIP_VERSION_CHECK=1` | 关闭 Pi Web 的更新检查 | 未设置 |
 | `PI_WEB_ALLOWED_HOSTS` | 额外允许的代理或自定义主机名，多个值用逗号分隔，必须精确匹配 | 未设置 |
 | `PI_WEB_FRAME_ANCESTORS` | 允许用 iframe 嵌入 Pi Web 的其他来源，多个值用逗号分隔，写法同 CSP 来源，例如 `https://portal.example` 或 `http://localhost:*` | 仅限同源 |
+| `PI_WEB_WORKTREE_BASE_SUFFIX` | 新建 worktree 所在文件夹名的后缀 | `-worktrees` |
 | `PI_WEB_PASSWORD` | 启用浏览器密码登录；API 客户端可使用用户名为 `pi` 的 Basic Auth | 不启用认证 |
 | `PI_WEB_IDLE_TIMEOUT_MS` | 会话空闲超时，单位毫秒，最大 `2147483647`；`0` 表示不因空闲关闭会话；无效或超出范围的值使用默认值 | `600000`（10 分钟） |
 | `PI_WEB_SHUTDOWN_DEADLINE_MS` | 关闭会话时留给扩展处理 `session_shutdown` 的时间，到时仍会释放会话；单位毫秒，最大 `2147483647`；`0`、无效或超出范围的值使用默认值 | `5000`（5 秒） |
@@ -133,6 +134,7 @@ npx @agegr/pi-web@latest
   ```
 
   `/ask-user-demo` 让 agent 用卡片问你几道选择题；`/tic-tac-toe` 打开一个和 agent 对弈的棋盘。自己写一个：见 [Integration Hooks](./integrations.md#web-cards-for-extension-tools-and-commands)。
+- **pi 插件**：为 pi CLI 写的插件可以直接用。怎么安装、显示在哪里、和终端有什么区别，见 [在 Pi Web 里使用 pi 插件](./extensions.zh-CN.md)。
 - **集成接口**：嵌入 Pi Web 的应用可以替换会话行的右键菜单，服务端的 pi 扩展可以让会话不因空闲被关闭；见 [Integration Hooks](./integrations.md)。
 
 ## 开发
@@ -169,7 +171,7 @@ docs/            面向用户和贡献者的专题文档
 demo/            发布到 GitHub Pages 的静态演示站（见 demo/README.md）
 ```
 
-架构说明、API 路由和专题笔记见 [AGENTS.md](../AGENTS.md)。
+开发说明和 `docs/agents/` 下的专题笔记见 [AGENTS.md](../AGENTS.md)。
 
 ## 许可证
 

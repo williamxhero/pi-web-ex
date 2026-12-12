@@ -2,6 +2,7 @@
 
 import type { MessageKey } from "@/lib/i18n/types";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type RefObject } from "react";
+import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { OpenSessionContext } from "./open-session-context";
@@ -12,7 +13,6 @@ import { formatExtensionWidgetContent } from "./ExtensionWidgets";
 import { EMPTY_CHAT_TOOLBAR_STATE, type ChatToolbarFeed } from "@/lib/chat-toolbar-feed";
 import { NewSessionContextBar, type NewSessionContextControl } from "./NewSessionContextBar";
 import { readChatScrollPosition, writeChatScrollPosition, type ChatScrollPosition } from "@/lib/chat-scroll-position";
-import { FileViewer } from "./FileViewer";
 import { TabBar, type Tab } from "./TabBar";
 import { LongLivedUiTab } from "./LongLivedUiTab";
 import { LONG_LIVED_UI_TAB_PREFIX, type LongLivedUiFeed, type LongLivedUiTab as LongLivedUiTabInfo } from "@/lib/long-lived-ui-feed";
@@ -20,18 +20,15 @@ import { movePanelTab, orderPanelTabs, panelTabAfterClosing } from "@/lib/panel-
 import { isAudioPath, isVideoPath } from "@/lib/file-types";
 import { dropDeletedFileTabs, movedFilePath, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, saveParkedFileViewerState, switchFileWorkspace, updateKeptFileTabIds, type ParkedFileWorkspace } from "./file-tab-state";
 import { dropFileDrafts, endFileDraft, hasUnsavedFileDraft, moveFileDrafts } from "@/lib/file-drafts";
-import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
+import { SettingsSectionIcon } from "./SettingsSectionIcon";
 import { useGlobalModelDefaults } from "@/hooks/useGlobalModelDefaults";
-import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
+import type { ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
-import { SystemPromptPanel } from "./SystemPromptPanel";
-import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentMiniStrip } from "./AgentMiniStrip";
-import { AgentSessionPanel } from "./AgentSessionPanel";
-import { DebugPanel, DebugPanelBoundary } from "./DebugPanel";
+import { AgentSessionPanel, sessionTitle } from "./AgentSessionPanel";
+import { DebugPanelBoundary } from "./DebugPanelBoundary";
 import { SessionChatPanel } from "./SessionChatPanel";
-import { TerminalPanel } from "./TerminalPanel";
-import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
+import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
 import { useTheme } from "@/hooks/useTheme";
 import { useFontPreferences } from "@/hooks/useFontPreferences";
@@ -94,7 +91,7 @@ import { formatActiveDuration, formatCompactCount, formatCostShort } from "@/lib
 import type { FileViewerState } from "@/lib/file-viewer-state";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { PRESET_READ_ONLY } from "@/lib/tool-presets";
-import { createSideChat, deleteSideChat } from "@/lib/side-chat-client";
+import { createSideChat, deleteFamilyMember } from "@/lib/side-chat-client";
 import { sideChatHit } from "@/lib/session-search-hit";
 import { getAgentStripMembers, getAgentsBadge, getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { getLastSettingsSection, settingsSectionRequiresProject, type SettingsSection } from "@/lib/settings-navigation";
@@ -106,6 +103,16 @@ import { type LoopPhase, DISABLE_LOOP_COMMAND, ENABLE_LOOP_COMMAND } from "@/lib
 import { readJsonOrThrow } from "@/lib/fetch-json";
 import { errorMessage } from "@/lib/errors";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
+
+// Lazy-load default-closed heavy panels (xterm, FileViewer, Settings, Debug, etc.)
+// so the initial `/` route avoids parsing and shipping their bundles until opened.
+const FileViewer = dynamic(() => import("./FileViewer").then((mod) => mod.FileViewer), { ssr: false });
+const SettingsPanel = dynamic(() => import("./SettingsPanel").then((mod) => mod.SettingsPanel), { ssr: false });
+const ProjectTrustDialog = dynamic(() => import("./ProjectTrustDialog").then((mod) => mod.ProjectTrustDialog), { ssr: false });
+const SystemPromptPanel = dynamic(() => import("./SystemPromptPanel").then((mod) => mod.SystemPromptPanel), { ssr: false });
+const ToolDefinitionsPanel = dynamic(() => import("./ToolDefinitionsPanel").then((mod) => mod.ToolDefinitionsPanel), { ssr: false });
+const DebugPanel = dynamic(() => import("./DebugPanel").then((mod) => mod.DebugPanel), { ssr: false });
+const TerminalPanel = dynamic(() => import("./TerminalPanel").then((mod) => mod.TerminalPanel), { ssr: false });
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 type AutoNameStatus =
@@ -703,7 +710,7 @@ export function AppShell() {
     ...fileTabs,
     ...terminalTabs.map((tab) => ({
       id: tab.id,
-      label: getFileName(tab.cwd) || tab.cwd,
+      label: terminalTabLabel(tab, getFileName(tab.cwd) || tab.cwd),
       filePath: tab.cwd,
       kind: "terminal" as const,
       closing: Boolean(tab.closing),
@@ -752,7 +759,7 @@ export function AppShell() {
     if (!terminalsRestored) return;
     try {
       window.sessionStorage.setItem(TERMINAL_TABS_KEY, JSON.stringify({
-        tabs: terminalTabs.map(({ id, cwd }) => ({ id, cwd })),
+        tabs: terminalTabs.map(({ id, cwd, n }) => ({ id, cwd, n })),
         activeId: activeFileTabId,
         open: rightPanelOpen,
       }));
@@ -1516,6 +1523,14 @@ export function AppShell() {
     revealRightWorkspace();
   }, [terminalTabs, revealRightWorkspace]);
 
+  // A terminal's + button: another shell in the same folder, in a tab of its own.
+  const handleNewTerminal = useCallback((cwd: string) => {
+    const tab = newTerminalTab(cwd);
+    // Numbered from the tabs as the update finds them, so two quick clicks get different numbers.
+    setTerminalTabs((tabs) => [...tabs, { ...tab, n: nextTerminalNumber(tabs, cwd) }]);
+    setActiveFileTabId(tab.id);
+  }, []);
+
   // Subagent work opens in a right-panel tab instead of hijacking the main chat.
   const handleOpenSubagentTab = useCallback((sessionId: string, label: string, side?: boolean) => {
     setAgentTabs((prev) => prev.some((tab) => tab.sessionId === sessionId)
@@ -1599,7 +1614,7 @@ export function AppShell() {
   }, [runningSideTabs]);
 
   const handleTerminalClosed = (tab: TerminalTab) => {
-    const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd) : null;
+    const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd, tab.n) : null;
     const next = panelTabAfterClosing(panelStripIds, [tab.id], replacement?.id);
     setTerminalTabs((tabs) => tabs.flatMap((item) => item.id !== tab.id ? [item] : replacement ? [replacement] : []));
     setActiveFileTabId((current) => current !== tab.id ? current : next);
@@ -1674,11 +1689,12 @@ export function AppShell() {
     handleCloseFileTab(`agent:${sessionId}`);
   }, [handleSessionDeleted, handleCloseFileTab]);
 
-  // The Agents switcher's Delete on a side chat: its tab goes with it, and the
-  // main chat showing it goes back to the parent, as the Main agent row does
-  // (`handleSessionDeleted` would leave the family for a fresh composer).
-  const handleDeleteSideChat = useCallback(async (sessionId: string, root: SessionInfo): Promise<string | null> => {
-    const result = await deleteSideChat(sessionId);
+  // The Agents switcher's Delete on a side chat or a settled subagent: its tab
+  // goes with it, and the main chat showing it goes back to the parent, as the
+  // Main agent row does (`handleSessionDeleted` would leave the family for a
+  // fresh composer).
+  const handleDeleteFamilyMember = useCallback(async (sessionId: string, root: SessionInfo): Promise<string | null> => {
+    const result = await deleteFamilyMember(sessionId);
     if (result) return result.error;
     clearDraft(sessionId);
     handleCloseFileTab(`agent:${sessionId}`);
@@ -2820,7 +2836,7 @@ export function AppShell() {
                   openSubagentTabIds={openSubagentTabIds}
                   onToggleSubagentTab={handleToggleSubagentTab}
                   onNewSideChat={() => handleNewSideChat(activeSessionFamily.root.id)}
-                  onDeleteSideChat={(sessionId) => handleDeleteSideChat(sessionId, activeSessionFamily.root)}
+                  onDeleteSession={(sessionId) => handleDeleteFamilyMember(sessionId, activeSessionFamily.root)}
                 />
               )}
               {activeTopPanel === "system" && (
@@ -2847,11 +2863,15 @@ export function AppShell() {
                   {sessionStats ? (() => {
                     const totalActiveMs = sessionStats.totalActiveMs ?? 0;
                     const ws = selectedSession;
-                    const sessionRows = [
+                    // A fork links back to its origin while that session still exists.
+                    const forkOriginId = ws?.relation?.kind === "fork" ? ws.relation.originSessionId : undefined;
+                    const forkParent = forkOriginId ? sessionCatalog.find((s) => s.id === forkOriginId) : undefined;
+                    const sessionRows: { label: string; value: string; copyField: SessionCopyField | null; onOpen?: () => void }[] = [
                        ...(sessionStats.sessionName ? [{ label: translate("session.name"), value: sessionStats.sessionName, copyField: null }] : []),
                        { label: translate("session.file"), value: sessionStats.sessionFile ?? translate("session.inMemory"), copyField: "file" as const },
                        { label: translate("session.id"), value: sessionStats.sessionId, copyField: "id" as const },
                        ...(totalActiveMs > 0 ? [{ label: translate("session.totalActive"), value: formatActiveDuration(totalActiveMs), copyField: null }] : []),
+                       ...(forkParent ? [{ label: translate("session.forkedFrom"), value: sessionTitle(forkParent), copyField: null, onOpen: () => handleSelectSession(forkParent) }] : []),
                     ];
                     const projectRows = [
                       ...(ws ? [{ label: translate("session.projectDir"), value: ws.projectRoot ?? ws.cwd, copyField: "projectDir" as const }] : []),
@@ -2971,13 +2991,19 @@ export function AppShell() {
                           {sessionRows.map((row) => (
                             <div key={`session-info:${row.label}`} style={{ display: "contents" }}>
                               <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{row.label}</div>
-                              <div style={{
-                                color: "var(--text-muted)",
-                                minWidth: 0,
-                                overflowWrap: "anywhere",
-                                wordBreak: "break-word",
-                                whiteSpace: "normal",
-                              }}>{row.value}</div>
+                              {row.onOpen ? (
+                                <button type="button" className="session-info-link" onClick={row.onOpen}>
+                                  {row.value}
+                                </button>
+                              ) : (
+                                <div style={{
+                                  color: "var(--text-muted)",
+                                  minWidth: 0,
+                                  overflowWrap: "anywhere",
+                                  wordBreak: "break-word",
+                                  whiteSpace: "normal",
+                                }}>{row.value}</div>
+                              )}
                               <div>{row.copyField ? copyButton(row.copyField, row.value) : null}</div>
                             </div>
                           ))}
@@ -3236,7 +3262,7 @@ export function AppShell() {
           </div>
           <button
             type="button"
-            className="file-panel-expand-button"
+            className="right-panel-header-button file-panel-expand-button"
             onClick={handleRightPanelExpandToggle}
             aria-controls="file-panel"
             aria-pressed={rightPanelFullWidth}
@@ -3256,14 +3282,7 @@ export function AppShell() {
             aria-expanded={rightPanelOpen}
             title={translate("files.hidePanel")}
             aria-label={translate("files.hidePanel")}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "center",
-              width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
-              background: "var(--bg-selected)", border: "none", borderLeft: "1px solid var(--border)",
-              color: "var(--text)", cursor: "pointer", flexShrink: 0,
-            }}
-            onMouseEnter={(event) => { event.currentTarget.style.color = "var(--accent)"; }}
-            onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+            className="right-panel-header-button"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
@@ -3321,7 +3340,8 @@ export function AppShell() {
             <div key={tab.id} hidden={tab.id !== activeFileTabId} style={{ width: "100%", height: "100%" }}>
               <TerminalPanel
                 tab={tab}
-                active={rightPanelVisible && tab.id === activeFileTabId}
+                active={rightPanelOpen && tab.id === activeFileTabId}
+                onNew={() => handleNewTerminal(tab.cwd)}
                 onRestart={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: "restart" } : item))}
                 onClosed={() => handleTerminalClosed(tab)}
                 onCloseError={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: undefined } : item))}

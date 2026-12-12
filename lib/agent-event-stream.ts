@@ -18,6 +18,12 @@ export interface AgentEventStreamSession {
   getExtensionStatuses?(): readonly ExtensionStatusItem[];
   getToolPolicy?(): SessionToolPolicy;
   mergedQueuedMessages?(): QueuedMessages;
+  /**
+   * An extension's custom footer and header as they are now, `null` lines for none. Only their
+   * changes are events, so every opening stream is told them: its page may show ones from before
+   * it lost the stream, or from the wrapper this one replaced.
+   */
+  extensionFrameEvents?(): ServerAgentEvent[];
   onEvent(listener: (event: ServerAgentEvent) => void): () => void;
 }
 
@@ -364,6 +370,7 @@ export function createAgentEventStream(
             )),
           });
           info.connectedAt = Date.now();
+          for (const event of session.extensionFrameEvents?.() ?? []) forwardEvent(event, snapshot);
           for (const event of bufferedEvents) forwardEvent(event, snapshot);
           if (snapshot !== undefined && snapshot !== null) {
             forwardEvent({ type: "message_start", message: snapshot }, undefined);

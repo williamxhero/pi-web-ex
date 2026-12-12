@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
@@ -8,8 +8,16 @@ import { createJiti } from "jiti";
 
 const root = await mkdtemp(join(tmpdir(), "pi-web-skills-route-"));
 const agentDir = join(root, "agent");
+const skillsDir = join(agentDir, "skills");
+const home = join(root, "home");
+const project = join(root, "project");
+await mkdir(home, { recursive: true });
+await mkdir(project, { recursive: true });
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+const previousHome = process.env.HOME;
 process.env.PI_CODING_AGENT_DIR = agentDir;
+// The loader also lists ~/.agents/skills; keep the real home out of it.
+process.env.HOME = home;
 
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
 const { GET, PUT, PATCH, DELETE } = await jiti.import("./route.ts");
@@ -18,6 +26,8 @@ const { allowFileRoot } = await jiti.import("../../../lib/allowed-roots.ts");
 after(async () => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  if (previousHome === undefined) delete process.env.HOME;
+  else process.env.HOME = previousHome;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -317,13 +327,12 @@ test("a batch hides every listed skill and reports each file on its own", async 
 });
 
 test("a batch keeps going past a skill whose frontmatter cannot be edited", async () => {
-  const skillsDir = join(agentDir, "skills");
   const hidden = await writeSkill(skillsDir, "to-show", "disable-model-invocation: true\n");
   const unsupported = join(skillsDir, "unsupported", "SKILL.md");
   await mkdir(join(skillsDir, "unsupported"), { recursive: true });
   // Parsed as frontmatter, but the key sits on a flow-mapping line the surgical
   // editor refuses to rewrite.
-  await writeFile(unsupported, "---\n{ name: unsupported, disable-model-invocation: true }\n---\nbody\n");
+  await writeFile(unsupported, "---\n{ name: unsupported, description: flow, disable-model-invocation: true }\n---\nbody\n");
 
   const response = await patchSkills({ filePaths: [unsupported, hidden], disableModelInvocation: false });
   const { results } = await response.json();
@@ -346,6 +355,7 @@ test("a single-skill toggle keeps its original response shape", async () => {
   assert.equal(refused.status, 403);
 });
 
+
 test("a malformed batch is rejected before any file is edited", async () => {
   const skill = await writeSkill(join(agentDir, "skills"), "untouched");
   const before = await readFile(skill, "utf8");
@@ -354,6 +364,41 @@ test("a malformed batch is rejected before any file is edited", async () => {
   assert.equal((await patchSkills({ filePaths: skill, disableModelInvocation: true })).status, 400);
   assert.equal((await patchSkills({ filePaths: [skill], disableModelInvocation: "yes" })).status, 400);
   assert.equal(await readFile(skill, "utf8"), before);
+});
+
+test("a skill linked in from outside every allowed root can be toggled (#2003)", async () => {
+  const target = join(root, "app-install", "bundled");
+  const targetFile = await writeSkill(join(root, "app-install"), "bundled");
+  await symlink(target, join(skillsDir, "bundled"));
+  // The path the loader lists, and the panel sends, is the link's.
+  const listed = join(skillsDir, "bundled", "SKILL.md");
+
+  const single = await patchSkills({ filePath: listed, disableModelInvocation: true });
+  assert.equal(single.status, 200);
+  assert.match(await readFile(targetFile, "utf8"), /disable-model-invocation: true/);
+
+  const batch = await patchSkills({ filePaths: [listed], disableModelInvocation: false });
+  assert.deepEqual(await batch.json(), { results: [{ filePath: listed }] });
+  assert.doesNotMatch(await readFile(targetFile, "utf8"), /disable-model-invocation/);
+});
+
+test("a read-only skill file is refused with a reason the panel can show", { skip: process.getuid?.() === 0 }, async () => {
+  const skill = await writeSkill(skillsDir, "read-only");
+  await chmod(skill, 0o444);
+  const before = await readFile(skill, "utf8");
+  try {
+    const single = await patchSkills({ filePath: skill, disableModelInvocation: true });
+    assert.equal(single.status, 409);
+    assert.deepEqual(await single.json(), { error: "Skill file is read-only", code: "read_only" });
+
+    const batch = await patchSkills({ filePaths: [skill], disableModelInvocation: true });
+    assert.deepEqual(await batch.json(), {
+      results: [{ filePath: skill, error: "Skill file is read-only", code: "read_only" }],
+    });
+    assert.equal(await readFile(skill, "utf8"), before);
+  } finally {
+    await chmod(skill, 0o644);
+  }
 });
 
 test("only markdown files are edited, however they are named in the request", async () => {

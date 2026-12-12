@@ -117,6 +117,8 @@ type AgentStateResponse = {
   autoCompactionEnabled?: boolean;
   extensionStatuses?: ExtensionStatusItem[];
   extensionWidgets?: ExtensionWidgetItem[];
+  extensionFooter?: string[] | null;
+  extensionHeader?: string[] | null;
   queuedMessages?: Partial<QueuedMessages> | null;
 };
 
@@ -470,8 +472,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   const {
     openExtensionUiCount, extensionUiWaiting, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis,
-    extensionStatuses, extensionWidgets, webCardWaits, webCardFallbacks, webCardsRevision,
-    handleExtensionUiRequest: handleExtensionUi, removeExtensionDialog, extensionUiConnected, dropExtensionUiRequests, applyExtensionStatusRead, applyExtensionWidgets,
+    extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, webCardWaits, webCardFallbacks, webCardsRevision,
+    handleExtensionUiRequest: handleExtensionUi, removeExtensionDialog, extensionUiConnected, dropExtensionUiRequests, applyExtensionStatusRead, applyExtensionWidgets, applyExtensionDisplays,
     sendExtensionCustomInput, answerWebCard, messageWebCard, fallBackWebCard,
   } = useExtensionUi({ sessionIdRef, stateRequestIdRef: contextUsageRequestIdRef, addNotice, onAttentionNeeded, chatInputRef: opts.chatInputRef });
   const handleExtensionUiRequest = useCallback((request: ExtensionUiRequest) => {
@@ -561,6 +563,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     liveBranchMismatchRef.current = mismatch;
     setLiveBranchMismatch(mismatch);
   }, []);
+  // Reads started up to this one predate a run's end (invalidateSessionReads()).
+  const readsBeforeRunEndRef = useRef(0);
   const lastReadContextRef = useRef<{ sid: string; seq: number; messages: AgentMessage[]; entryIds: string[] } | null>(null);
   const markPromptLanded = useCallback(() => {
     landedPromptRunIdRef.current = promptRunIdRef.current;
@@ -868,6 +872,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyExtensionStatusRead, applyLiveUsage, applyQueueSnapshot, applyTasksSnapshot, applyWidgetSnapshot, syncLiveModel]);
 
+  const rereadAfterRunEnd = (sid: string, showLoading: boolean, includeState: boolean) => (
+    loadSessionRef.current(sid, showLoading, includeState) as Promise<SessionLoad>
+  );
+
+  // A run's end makes every read already out stale: the end's own read, and any
+  // caller after it, must not share one started before (the reconnect's read,
+  // #2070). Those still out read again when they return.
+  const invalidateSessionReads = (sid: string) => {
+    readsBeforeRunEndRef.current = sessionReadSeqRef.current;
+    loadFlightsRef.current.delete(sid);
+    loadFlightsRef.current.delete(`force:${sid}`);
+  };
+
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
     const presentation = presentationRef.current.generation;
@@ -928,6 +945,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         maintainEventsConnected(sid);
       }
       if (!ownsPresentation()) return { status: "stale" };
+      // The run may have ended while this read was out: its snapshot predates the
+      // final messages, so read again instead of installing it.
+      if (readSeq <= readsBeforeRunEndRef.current) return await rereadAfterRunEnd(sid, showLoading, includeState);
       if (res.status === 204) {
         historyReadyRef.current = true;
         if (catchUp && catchUp === liveHistorySyncRef.current) {
@@ -1971,6 +1991,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
           const sid = sessionIdRef.current;
+          invalidateSessionReads(sid);
           const runId = promptRunIdRef.current;
           const usageRequestId = ++contextUsageRequestIdRef.current;
           const tasksVersion = tasksEventVersion.current;
@@ -2025,7 +2046,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // An extension-injected agent may already have started before the
           // command's prompt_done. Its agent_settled will read the finished history.
           if (!sdkAgentActiveRef.current) {
-            if (sid) void loadSession(sid, false, false, { settled: true });
+            if (sid) {
+              // agent_end already let go of the older reads, and the read it started
+              // came after the end: only with none since does one predate it.
+              if (sessionReadSeqRef.current === readsBeforeRunEndRef.current) invalidateSessionReads(sid);
+              void loadSession(sid, false, false, { settled: true });
+            }
             settleUiStage();
             if (sid) scheduleEventStreamClose(sid);
           }
@@ -2323,6 +2349,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "editor_paste":
         if (typeof event.text === "string") opts.chatInputRef?.current?.pasteText(stripAnsi(event.text));
         break;
+      case "extension_footer":
+        applyExtensionDisplays({ extensionFooter: event.lines });
+        break;
+      case "extension_header":
+        applyExtensionDisplays({ extensionHeader: event.lines });
+        break;
       case "extension_ui_request":
         handleExtensionUiRequest(event);
         break;
@@ -2330,7 +2362,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         removeExtensionDialog(event.id);
         break;
     }
-  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyQueueEvent, applyQueueSnapshot, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, entryIdsRef, setEntryIds, onToolEnd, loadCompactedHistory]);
+  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyExtensionDisplays, applyQueueEvent, applyQueueSnapshot, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, entryIdsRef, setEntryIds, onToolEnd, loadCompactedHistory]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -3084,7 +3116,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     // Hydration may wait for extension startup; it need not lock the picker.
     clearSlashCommands();
-    applyExtensionWidgets([]);
+    applyExtensionDisplays({ extensionStatuses: [], extensionWidgets: [], extensionFooter: null, extensionHeader: null });
     if (projectTasks) setTasksWidget(undefined);
     const widgetVersion = ++extensionWidgetEventVersion.current;
     const tasksVersion = ++tasksEventVersion.current;
@@ -3101,11 +3133,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         applyWidgetSnapshot(state, widgetVersion);
         applyTasksSnapshot(state, activeSessionId, tasksVersion, usageRequestId);
         syncLiveModel(state);
+        // A tool change that kept the wrapper kept its extensions' displays too, and no event
+        // will repeat them: the cleared ones come back from the state.
+        applyExtensionDisplays(state);
       }
     } catch (e) {
       console.error("Failed to refresh state after changing tools:", e);
     }
-  }, [applyExtensionStatusRead, applyExtensionWidgets, applyTasksSnapshot, applyToolPolicy, applyWidgetSnapshot, cancelEventStreamGrace, clearSlashCommands, closeEvents, dropExtensionUiRequests, loadTools, maintainEventsConnected, projectTasks, setToolPresetState, syncLiveModel]);
+  }, [applyExtensionStatusRead, applyExtensionDisplays, applyTasksSnapshot, applyToolPolicy, applyWidgetSnapshot, cancelEventStreamGrace, clearSlashCommands, closeEvents, dropExtensionUiRequests, loadTools, maintainEventsConnected, projectTasks, setToolPresetState, syncLiveModel]);
 
   // What a session read with its state (`loadSession(…, includeState)`) says is
   // under way on the server: a run or command, a `!` command, a compaction. The
@@ -3121,7 +3156,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setAgentPhase((prev) => runStatePhase(prev, agentState.state?.isStreaming === true));
         dispatch({ type: "resume" });
         if (!agentState.state.isStreaming && agentState.state.isPromptRunning) {
-          void waitForPromptSettlement(sid);
+          void waitForPromptSettlement(sid, promptRunIdRef.current);
         }
       }
       if (agentState.state?.isBashRunning) {
@@ -3133,12 +3168,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (agentState?.state?.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
   }, [dispatch, loadTools, setAgentPhase, waitForBashSettlement, waitForPromptSettlement]);
 
-  // A released stream opened again (useSessionEventStream): read what it missed,
-  // shown as the mount shows it.
+  // A released stream opened again, or a dropped one reconnected
+  // (useSessionEventStream): read what it missed, shown as the mount shows it.
   readAfterReattachRef.current = (sid: string) => {
     void loadSession(sid, false, true, { restoreHistory: true }).then((load) => {
       if (!sessionHookMountedRef.current || sessionIdRef.current !== sid) return;
-      applyLoadedAgentState(sid, load.status === "loaded" ? load.agentState : null);
+      const agentState = load.status === "loaded" ? load.agentState : null;
+      applyLoadedAgentState(sid, agentState);
+      // A run that settled while the stream was down sent its end to nobody:
+      // confirm with a fresh status read, then settle it as a missed end would.
+      const live = agentState?.running && (agentState.state?.isStreaming || agentState.state?.isPromptRunning);
+      if (load.status === "loaded" && !live && agentRunningRef.current) void waitForPromptSettlement(sid, promptRunIdRef.current);
     });
   };
 
@@ -3369,7 +3409,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, compactCancelled, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionUiWaiting, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
+    notices, extensionUiWaiting, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, tasksWidget, respondToExtensionUi, sendExtensionCustomInput,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,

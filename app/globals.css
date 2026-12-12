@@ -485,6 +485,17 @@ html, body {
   overscroll-behavior: none;
 }
 
+/* A pinch-zoomed page pans its visual viewport, and on Safari the root's
+   overflow lock can hold that pan back. Release the lock only while the page
+   is zoomed in (`html[data-zoomed]`, from `visualViewport.scale`); at 100% the
+   document keeps its original lock, and with it the pane boundaries that the
+   lock already contains. */
+html[data-zoomed],
+html[data-zoomed] body {
+  overflow: visible;
+  overscroll-behavior: auto;
+}
+
 body {
   display: flex;
   flex-direction: column;
@@ -801,7 +812,7 @@ html.dark .web-login-error {
   --terminal-error-text: #fca5a5;
   --terminal-scrollbar: 156, 163, 175;
   display: grid;
-  grid-template-rows: 38px auto minmax(0, 1fr);
+  grid-template-rows: 35px auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -830,9 +841,9 @@ html.dark .web-login-error {
 .terminal-panel-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   min-width: 0;
-  padding: 0 10px 0 13px;
+  gap: 8px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--terminal-border);
   background: var(--terminal-header-bg);
   color: var(--terminal-muted);
@@ -844,20 +855,23 @@ html.dark .web-login-error {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 4px;
 }
 
+/* Cut at its left like the project picker's path (.project-picker-path):
+   the folder name at the end is the part that matters. */
 .terminal-panel-path {
-  display: flex;
-  align-items: center;
+  flex: 1 1 auto;
   min-width: 0;
-  gap: 8px;
-}
-
-.terminal-panel-path span:last-child {
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  direction: rtl;
+}
+
+.terminal-panel-path > span {
+  unicode-bidi: plaintext;
 }
 
 .terminal-status-dot {
@@ -872,13 +886,18 @@ html.dark .web-login-error {
 .terminal-status-dot.is-exited,
 .terminal-status-dot.is-error { background: #f87171; }
 
+/* The header's size, spacing and 24px buttons match the file viewer's
+   toolbar (.file-viewer-toolbar, .file-viewer-icon-button): both head a
+   right-panel tab. Only the colors follow the terminal's own theme. */
 .terminal-panel-header button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 27px;
-  flex-shrink: 0;
-  padding: 0 8px;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  padding: 0;
   border: 1px solid var(--terminal-button-border);
   border-radius: 5px;
   background: transparent;
@@ -894,9 +913,19 @@ html.dark .web-login-error {
   font-size: 11px;
 }
 
-.terminal-panel-header button:hover {
+.terminal-panel-header button:not(:disabled):hover {
   background: var(--terminal-hover-bg);
   color: var(--terminal-strong);
+}
+
+.terminal-panel-header button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.terminal-panel-header button:focus-visible {
+  outline: 2px solid var(--terminal-accent);
+  outline-offset: -2px;
 }
 
 .terminal-panel-error {
@@ -955,6 +984,44 @@ html[data-keyboard-open] .terminal-extra-keys {
 
 .terminal-extra-keys button:active {
   background: var(--terminal-hover-bg);
+}
+
+/* The Paste key, two rows tall after the seven columns. */
+.terminal-extra-keys.has-paste {
+  grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1.3fr);
+}
+
+.terminal-extra-keys .terminal-extra-keys-paste {
+  grid-column: 8;
+  grid-row: 1 / span 2;
+  border-left: 1px solid var(--terminal-border);
+}
+
+/* Press-and-hold Paste on a touch screen (lib/terminal-touch-paste.ts). WebKit shows no
+   edit menu for a text box that cannot be selected or is transparent, so xterm's hidden
+   text box is made editable and drawn with nothing visible instead of `opacity: 0`. */
+.terminal-xterm .xterm.touch-paste .xterm-helper-textarea {
+  opacity: 1;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+/* Under the finger while a touch lasts: `!important` beats the inline position xterm
+   gives it at the cursor. */
+.terminal-xterm .xterm.touch-paste.touch-paste-held .xterm-helper-textarea {
+  left: var(--touch-paste-x) !important;
+  top: var(--touch-paste-y) !important;
+  width: 44px !important;
+  height: 44px !important;
+  z-index: 20 !important;
 }
 
 .terminal-extra-keys .is-rotated {
@@ -1105,18 +1172,6 @@ html[data-keyboard-open] .terminal-extra-keys {
   background: transparent;
 }
 
-.extension-widget-panel-heading {
-  height: 26px;
-  padding: 5px 12px 0;
-  overflow: hidden;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* The widget triggers and the status line are one row that scrolls sideways as a
    whole. The expanded panel sits above it and stays put. */
 .extension-status-row {
@@ -1253,13 +1308,53 @@ button.extension-widget-trigger:focus-visible {
 
 .extension-widget-content {
   margin: 0;
-  padding: 3px 12px 8px;
+  padding: 8px 12px;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: calc(14px + var(--chat-font-size-offset, 0px));
   line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* A custom footer or header is a terminal component's lines: columns stay aligned, a line
+   wider than the page scrolls sideways. */
+.extension-footer,
+.extension-header {
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: calc(13px + var(--chat-font-size-offset, 0px));
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.extension-status-shelf.has-footer {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.extension-status-shelf.has-footer > .extension-status-line,
+.extension-status-shelf.has-footer > .extension-status-row {
+  flex: 0 0 auto;
+}
+
+.extension-footer {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 6px 12px;
+}
+
+.extension-status-shelf.has-status .extension-footer,
+.extension-status-shelf.has-widgets .extension-footer {
+  border-top: 1px solid var(--border);
+}
+
+.extension-header {
+  padding: 0 0 12px;
 }
 
 .extension-status-line {
@@ -2849,7 +2944,8 @@ pre, code {
 }
 
 @media (max-width: 380px) {
-  .file-viewer-toolbar {
+  .file-viewer-toolbar,
+  .terminal-panel-header {
     gap: 6px !important;
     padding-inline: 8px !important;
   }
@@ -3272,7 +3368,9 @@ span.token.table {
     min-width: 0;
   }
 }
-.file-panel-expand-button {
+/* The right panel's own buttons at the end of its tab bar. Phones drop
+   .file-panel-expand-button: the panel is full width there already. */
+.right-panel-header-button {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3286,11 +3384,11 @@ span.token.table {
   color: var(--text);
   cursor: pointer;
 }
-.file-panel-expand-button:hover,
-.file-panel-expand-button[aria-pressed="true"] {
+.right-panel-header-button:hover,
+.right-panel-header-button[aria-pressed="true"] {
   color: var(--accent);
 }
-.file-panel-expand-button:focus-visible {
+.right-panel-header-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }

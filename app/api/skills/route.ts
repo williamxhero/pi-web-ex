@@ -9,7 +9,7 @@ import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { removeSkillFiles } from "@/lib/skill-removal";
 import { cwdAccessRefusal, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { errorMessage } from "@/lib/errors";
+import { errorCode, errorMessage } from "@/lib/errors";
 import { saveSkillSuggestionVisibility, skillSuggestionVisibility } from "@/lib/session-ui-state";
 import { getLiveRpcSession } from "@/lib/rpc-manager";
 
@@ -107,13 +107,16 @@ function canonicalGlobalSkillFile(filePath: string): string | null {
   }
 }
 
+/** A skill file in a read-only folder: a refusal, not a server error. */
+const READ_ONLY_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
+
 /** Edits one skill file, or returns the status and message that refused it. */
 async function toggleSkillFile(
   filePath: string,
   disableModelInvocation: boolean,
   allowedRoots: Set<string>,
   globalPaths: () => Promise<Set<string>>,
-): Promise<{ status: number; error: string } | null> {
+): Promise<{ status: number; error: string; code?: "read_only" } | null> {
   // Skills are SKILL.md or *.md files. The allowed roots also hold settings,
   // auth.json and project files, whose top a frontmatter edit would break.
   if (path.extname(filePath).toLowerCase() !== ".md") return { status: 400, error: "Not a skill file" };
@@ -128,7 +131,15 @@ async function toggleSkillFile(
   const content = readFileSync(target, "utf8");
   const updated = setDisableModelInvocation(content, disableModelInvocation);
   // A skill already in the requested state keeps its file and mtime.
-  if (updated !== content) writeFileSync(target, updated, "utf8");
+  if (updated !== content) {
+    try {
+      writeFileSync(target, updated, "utf8");
+    } catch (e) {
+      const code = errorCode(e);
+      if (code && READ_ONLY_CODES.has(code)) return { status: 409, error: "Skill file is read-only", code: "read_only" };
+      throw e;
+    }
+  }
   return null;
 }
 
@@ -201,7 +212,7 @@ export async function PATCH(req: Request) {
       for (const target of new Set<string>(filePaths)) {
         try {
           const refused = await toggleSkillFile(target, disableModelInvocation, allowedRoots, globalPaths);
-          results.push(refused ? { filePath: target, error: refused.error } : { filePath: target });
+          results.push(refused ? { filePath: target, error: refused.error, ...(refused.code ? { code: refused.code } : {}) } : { filePath: target });
         } catch (e) {
           results.push({ filePath: target, error: errorMessage(e) });
         }
@@ -210,7 +221,7 @@ export async function PATCH(req: Request) {
     }
 
     const refused = await toggleSkillFile(filePath, disableModelInvocation, allowedRoots, globalPaths);
-    if (refused) return NextResponse.json({ error: refused.error }, { status: refused.status });
+    if (refused) return NextResponse.json({ error: refused.error, ...(refused.code ? { code: refused.code } : {}) }, { status: refused.status });
     return NextResponse.json({ success: true });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });

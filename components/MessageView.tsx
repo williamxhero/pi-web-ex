@@ -16,6 +16,7 @@ import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantAborted, isAssistantTruncated, isEmptyThinkingBlock, splitThinkingPieces } from "@/lib/message-display";
 import { imageSrc } from "@/lib/image-content";
 import { stripAnsi } from "@/lib/ansi";
+import { sliceText } from "@/lib/text-cut";
 import { formatTurnDuration, recordedMs } from "@/lib/turn-duration";
 import { toolClockMs, type ToolClock, type ToolClocks } from "@/lib/tool-clock";
 import { diffGapLabel, parseUnifiedPatch, unifiedDiffLines, type SplitDiffCell, type SplitDiffFile, type SplitDiffGap, type UnifiedDiffLine } from "@/lib/patch";
@@ -242,6 +243,59 @@ function formatTime(ts?: number): string | null {
   return `${date} ${time}`;
 }
 
+const MESSAGE_ACTION_STYLE: React.CSSProperties = {
+  display: "flex", alignItems: "center", gap: 4,
+  padding: "3px 8px", height: 22,
+  background: "none", border: "none",
+  borderRadius: 5,
+  color: "var(--text-dim)",
+  cursor: "pointer",
+  fontSize: 11, fontWeight: 400,
+  whiteSpace: "nowrap",
+};
+
+/** A message's Copy action, the same on user, assistant and extension messages. */
+function MessageCopyButton({ text, visible = true }: { text: string; visible?: boolean }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    // A refused copy is silent: no "Copied", and the rejection is handled
+    // so it never surfaces as an unhandled one (lib/clipboard.ts).
+    copyText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }, () => {});
+  };
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title={t("i18n.copyMessage")}
+      style={{
+        ...MESSAGE_ACTION_STYLE,
+        color: copied ? "var(--accent)" : "var(--text-dim)",
+        opacity: visible ? 1 : 0,
+        pointerEvents: visible ? "auto" : "none",
+        transition: "opacity 0.12s",
+      }}
+      onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
+      onMouseLeave={(e) => { if (!copied) e.currentTarget.style.color = "var(--text-dim)"; }}
+    >
+      {copied ? (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      ) : (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      )}
+      <span className="message-action-label">{copied ? t("i18n.copied") : t("i18n.copy")}</span>
+    </button>
+  );
+}
+
 export function replaceUserMessageText(message: UserMessage, text: string): UserMessage {
   if (typeof message.content === "string") return { ...message, content: text };
 
@@ -345,7 +399,6 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
 }) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   // Session files can hold `\r\n` or lone `\r` line endings (#680). Chrome renders
   // a lone `\r` as a space even in the pre-wrap raw-text view.
@@ -400,15 +453,6 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
   const canEdit = !!entryId && !!onEditContent;
   const canCancelEdit = !!isEditing && !!onCancelEdit;
 
-  const copyContent = () => {
-    // A refused copy is silent: no "Copied", and the rejection is handled
-    // so it never surfaces as an unhandled one (lib/clipboard.ts).
-    copyText(copyTarget).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }, () => {});
-  };
-
   return (
     <div
       style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
@@ -457,41 +501,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
           display: "flex", alignItems: "center", justifyContent: "flex-end",
           gap: 6, marginTop: 3,
         }}>
-          <div style={{
-            display: "flex", gap: 3,
-            opacity: hovered ? 1 : 0,
-            pointerEvents: hovered ? "auto" : "none",
-            transition: "opacity 0.12s",
-          }}>
-            <button
-              onClick={copyContent}
-               title={t("i18n.copyMessage")}
-              style={{
-                display: "flex", alignItems: "center", gap: 4,
-                padding: "3px 8px", height: 22,
-                background: "none", border: "none",
-                borderRadius: 5,
-                color: copied ? "var(--accent)" : "var(--text-dim)",
-                cursor: "pointer",
-                fontSize: 11, fontWeight: 400,
-                whiteSpace: "nowrap",
-              }}
-              onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
-              onMouseLeave={(e) => { if (!copied) e.currentTarget.style.color = "var(--text-dim)"; }}
-            >
-              {copied ? (
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              )}
-               <span className="message-action-label">{copied ? t("i18n.copied") : t("i18n.copy")}</span>
-            </button>
-          </div>
+          <MessageCopyButton text={copyTarget} visible={hovered} />
           {(canFork || canEdit || canCancelEdit) && (
             <div style={{
               display: "flex", gap: 3,
@@ -852,7 +862,7 @@ function AssistantMessageView({
           {unansweredTruncation && onCompact && (
             <button
               type="button"
-              onClick={onCompact}
+              onClick={() => onCompact()}
               disabled={isCompacting}
               style={{
                 display: "block",
@@ -1336,16 +1346,24 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
     </>
   );
 
+  // Neutral until the call has its final result, as pi's TUI draws a call in
+  // `toolPendingBg` until then: a running card read the same as a finished one (#2062).
+  // A shell's live output is a partial result, so a ticking clock also means running.
+  // A call that will never run keeps its old look.
+  const pending = !isError && !notRun && (result === undefined || (clock !== undefined && "startedAt" in clock));
+  const divider = isError ? "1px solid rgba(248,113,113,0.25)" : pending ? "1px solid var(--border)" : "1px solid rgba(34,197,94,0.2)";
+
   return (
     <div
       className={inProcess ? "process-step" : undefined}
       data-search-target={reveal || undefined}
+      data-tool-state={isError ? "error" : pending ? "pending" : "done"}
       style={inProcess ? undefined : {
         borderRadius: 7,
         overflow: "hidden",
         fontSize: 12,
-        border: isError ? "1px solid rgba(248,113,113,0.45)" : "1px solid rgba(34,197,94,0.25)",
-        background: isError ? "rgba(248,113,113,0.05)" : "rgba(34,197,94,0.04)",
+        border: isError ? "1px solid rgba(248,113,113,0.45)" : pending ? "1px solid var(--border)" : "1px solid rgba(34,197,94,0.25)",
+        background: isError ? "rgba(248,113,113,0.05)" : pending ? "var(--bg-subtle)" : "rgba(34,197,94,0.04)",
       }}
     >
       {/* ── Tool call header ── */}
@@ -1374,7 +1392,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
           <span
             title={mcpLabel ? block.toolName : undefined}
             className={inProcess ? "process-step-tool-name" : undefined}
-            style={inProcess ? undefined : { color: isError ? "var(--danger)" : "var(--success)", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}
+            style={inProcess ? undefined : { color: isError ? "var(--danger)" : pending ? "var(--text-muted)" : "var(--success)", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 11, flexShrink: 0 }}
           >
             {mcpLabel ? (
               <>
@@ -1395,8 +1413,8 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
       {expanded && processMetrics && <InlineProcessStepMetrics metrics={processMetrics} details />}
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
-      {showWebCard && expanded && (
-        <div style={{ borderTop: isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)", background: "var(--bg)" }}>
+      {showWebCard && (expanded || webCard.requestId !== null) && (
+        <div style={{ borderTop: divider, background: "var(--bg)" }}>
           <PluginToolCard
             sessionId={webCard.sessionId}
             cwd={webCard.cwd}
@@ -1417,7 +1435,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
             style={{
               padding: "6px 10px 8px",
               background: "var(--bg-subtle)",
-              borderTop: isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)",
+              borderTop: divider,
             }}
           >
             <ToolFieldRows fields={toolFields} />
@@ -1432,7 +1450,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
               lineHeight: 1.5,
               overflow: "auto",
               background: "var(--bg-subtle)",
-              borderTop: isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)",
+              borderTop: divider,
               whiteSpace: "pre-wrap",
               wordBreak: "break-all",
             }}
@@ -1444,7 +1462,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
 
       {/* ── Expanded: the calls a codemode script made ── */}
       {expanded && codemode && (
-        <CodemodeCallList calls={codemode.calls} omitted={codemode.omitted} isError={isError} />
+        <CodemodeCallList calls={codemode.calls} omitted={codemode.omitted} divider={divider} />
       )}
 
       {/* ── Result images — always visible, independent of the collapsed details ── */}
@@ -1469,14 +1487,14 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
 
       {/* ── Expanded: a pending edit's diff, from its arguments ── */}
       {editPreview && (
-        <div style={{ borderTop: "1px solid rgba(34,197,94,0.15)", background: "var(--bg)" }}>
+        <div style={{ borderTop: divider, background: "var(--bg)" }}>
           <SplitFilesView files={editPreview} />
         </div>
       )}
 
       {/* ── Expanded: applied-patch split diff ── */}
       {expanded && patchFiles && (
-        <div style={{ borderTop: "1px solid rgba(34,197,94,0.15)", background: "var(--bg)" }}>
+        <div style={{ borderTop: divider, background: "var(--bg)" }}>
           <SplitFilesView files={patchFiles} />
         </div>
       )}
@@ -1499,6 +1517,7 @@ function ToolCallBlock({ block, inProcess, processMetrics, disclosure, reveal, r
             text={resultText ?? ""}
             isEmpty={resultIsEmpty}
             isError={isError}
+            pending={pending}
           />
         )
       )}
@@ -1860,7 +1879,7 @@ function getApplyPatchFiles(block: ToolCallContent, result?: ToolResultMessage):
 function summarizeApplyPatchInput(block: ToolCallContent): string | null {
   const paths = extractApplyPatchPaths(getApplyPatchInputText(block.input, block.rawInput));
   if (paths.length === 0) return null;
-  return paths.join(", ").slice(0, 120);
+  return sliceText(paths.join(", "), 0, 120);
 }
 
 function getResultDiff(result: ToolResultMessage): ResultDiff | null {
@@ -1936,16 +1955,18 @@ function ResultImages({ images, isError }: { images: ImageContent[]; isError: bo
   );
 }
 
-function PairedResult({ text, isEmpty, isError }: {
+function PairedResult({ text, isEmpty, isError, pending = false }: {
   text: string;
   isEmpty: boolean;
   isError: boolean;
+  /** A shell's live output, before the call's final result. */
+  pending?: boolean;
 }) {
   const { t } = useI18n();
   return (
     <div
       style={{
-        borderTop: `1px solid ${isError ? "rgba(248,113,113,0.3)" : "rgba(34,197,94,0.15)"}`,
+        borderTop: `1px solid ${isError ? "rgba(248,113,113,0.3)" : pending ? "var(--border)" : "rgba(34,197,94,0.15)"}`,
         background: isError ? "rgba(248,113,113,0.04)" : "var(--bg-subtle)",
       }}
     >
@@ -2062,6 +2083,11 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
+/** A collapsed custom message's one-line preview: its first 300 units, never half an emoji. */
+export function customMessagePreview(text: string): string {
+  return sliceText(text, 0, 300).replace(/\s+/g, " ").trim();
+}
+
 function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, onOpenSubagent }: { message: CustomMessage; inProcess?: boolean; disclosure?: ProcessDisclosure; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSubagent?: (sessionId: string, label: string) => void }) {
   const { t } = useI18n();
   // Match pi's TUI default for extension messages, with a collapsed preview for Pi Web completions.
@@ -2069,25 +2095,22 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
   const [contentExpanded, setContentExpanded] = useProcessDisclosure({ ...disclosure, defaultExpanded: !inProcess && !isSubagentNotification });
   const subagent = isSubagentNotification && isSubagentToolDetails(message.details) ? message.details : null;
   const [detailsExpanded, setDetailsExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const text = getMessageText(message.content);
   const images = getMessageImages(message.content);
   const hasDetails = message.details !== undefined;
   const detailsText = hasDetails ? safeJson(message.details) : "";
   const title = formatCustomType(message.customType);
   const time = formatTime(message.timestamp);
-
-  const copyContent = () => {
-    // A refused copy is silent: no "Copied", and the rejection is handled
-    // so it never surfaces as an unhandled one (lib/clipboard.ts).
-    copyText(text || detailsText).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }, () => {});
-  };
+  const copyTarget = text || detailsText;
 
   return (
-    <div data-entry-id={disclosure?.entryId} style={{ marginBottom: inProcess ? 0 : 16 }}>
+    <div
+      data-entry-id={disclosure?.entryId}
+      style={{ marginBottom: inProcess ? 0 : 16 }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <div
         style={{
           border: inProcess ? undefined : "1px solid var(--border)",
@@ -2135,11 +2158,10 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
             </span>
             {(inProcess || !contentExpanded) && text && (
               <span className={inProcess ? "process-step-preview" : undefined} style={inProcess ? undefined : { color: "var(--text-dim)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                {text.slice(0, 300).replace(/\s+/g, " ").trim()}
+                {customMessagePreview(text)}
               </span>
             )}
-            {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10, flexShrink: 0 }}>{time}</span>}
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, transform: contentExpanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginLeft: "auto", transform: contentExpanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
               <polyline points="2 3.5 5 6.5 8 3.5" />
             </svg>
           </button>
@@ -2170,49 +2192,6 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
               {text ? <MarkdownBody className="markdown-custom-message" keepTextLayout cwd={cwd} onOpenFile={onOpenFile}>{text}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("i18n.noMessage")}</span>}
             </div>
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "4px 9px",
-                borderTop: "1px solid var(--border)",
-                background: "var(--bg-subtle)",
-              }}
-            >
-              {text || detailsText ? (
-                <button
-                  onClick={copyContent}
-                  style={{
-                    padding: "3px 7px",
-                    border: "none",
-                    background: "none",
-                    color: copied ? "var(--accent)" : "var(--text-dim)",
-                    cursor: "pointer",
-                    fontSize: 11,
-                  }}
-                >
-                   {copied ? t("i18n.copied") : t("i18n.copy")}
-                </button>
-              ) : null}
-              {hasDetails && (
-                <button
-                  onClick={() => setDetailsExpanded((v) => !v)}
-                  style={{
-                    marginLeft: "auto",
-                    padding: "3px 7px",
-                    border: "none",
-                    background: "none",
-                    color: "var(--text-dim)",
-                    cursor: "pointer",
-                    fontSize: 11,
-                  }}
-                >
-                  {detailsExpanded ? t("i18n.hideDetails") : t("i18n.showDetails")}
-                </button>
-              )}
-            </div>
-
             {hasDetails && detailsExpanded && (
               <pre
                 style={{
@@ -2235,6 +2214,24 @@ function CustomMessageView({ message, inProcess, disclosure, cwd, onOpenFile, on
             )}
           </>
         )}
+      </div>
+
+      {/* The row under an assistant reply: Copy on hover, the time at the end. */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+        {copyTarget && <MessageCopyButton text={copyTarget} visible={hovered} />}
+        {hasDetails && contentExpanded && (
+          <button
+            type="button"
+            onClick={() => setDetailsExpanded((v) => !v)}
+            aria-expanded={detailsExpanded}
+            style={MESSAGE_ACTION_STYLE}
+            onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; }}
+          >
+            {detailsExpanded ? t("i18n.hideDetails") : t("i18n.showDetails")}
+          </button>
+        )}
+        {time && <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto", whiteSpace: "nowrap" }}>{time}</span>}
       </div>
     </div>
   );

@@ -62,8 +62,10 @@ export interface CodemodeSelfTestOptions {
 
 /**
  * The SDK's codemode tool definition, taken from its public extension factory.
- * Only `registerTool` is used while loading; the stubs cover what a script
- * without tool calls, store writes, or `models` reaches at run time.
+ * Loading registers the tool and a `before_agent_start` handler that writes
+ * the prompt's `codemode` section, which a self-test never needs; the stubs
+ * cover what a script without tool calls, store writes, or `models` reaches
+ * at run time.
  */
 async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
   let definition: ToolDefinition | undefined;
@@ -71,8 +73,10 @@ async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
     registerTool: (tool: ToolDefinition) => {
       definition = tool;
     },
+    on: () => {},
     getSettings: () => ({}),
     getAllTools: () => [],
+    getActiveTools: () => [],
     appendEntry: () => {},
   } as unknown as ExtensionAPI;
   await createCodemodeExtension({ models: false })(pi);
@@ -504,6 +508,11 @@ export interface PiWebBuiltinExtensions {
   mcpHost: McpHost | undefined;
 }
 
+/** `builtin:codemode` as a normal session loads it: empty while the sandbox cannot run scripts. */
+function codemodeBuiltin(sandbox: BuiltinFeatureStatus): InlineExtension {
+  return builtin("codemode", sandbox.available ? createCodemodeExtension() : unavailableExtension);
+}
+
 /** The built-in extensions of a normal session and the host that feeds the MCP one. */
 export async function createPiWebBuiltinExtensions(
   options: PiWebBuiltinExtensionsOptions,
@@ -514,8 +523,16 @@ export async function createPiWebBuiltinExtensions(
     codemodeAvailable: () => sandbox.available,
     ...(options.mcpHost ? { mcpHost: options.mcpHost } : {}),
   });
-  return {
-    extensions: [builtin("codemode", sandbox.available ? createCodemodeExtension() : unavailableExtension), ...extensions],
-    mcpHost,
-  };
+  return { extensions: [codemodeBuiltin(sandbox), ...extensions], mcpHost };
+}
+
+/**
+ * A side chat's built-ins (ADR 0007): `codemode` alone, loaded as a normal session loads it,
+ * in the same place. Its `prepareLoadout` hook is what shapes a Code mode parent's requests
+ * (under `codemode.mode: "only"` it hides the direct tools' declarations), so without it the
+ * side chat's first request differs from the parent's from its head. No `tool-search` or `mcp`:
+ * a side chat connects no MCP server.
+ */
+export async function createSideChatBuiltinExtensions(): Promise<InlineExtension[]> {
+  return [codemodeBuiltin(await checkCodemodeSandbox())];
 }

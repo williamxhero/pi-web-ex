@@ -10,6 +10,7 @@ import type { AgentMessage, SessionEntry, SessionHeader, SessionInfo, SessionCon
 import { normalizeToolCalls } from "./normalize";
 import { withoutMessageSignatures } from "./message-signatures";
 import { getThinkingPreview, getTurnAnchors, type TurnAnchorMessage } from "./message-display";
+import { sliceText } from "./text-cut";
 import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
@@ -1123,7 +1124,7 @@ function earlierPageContext(entries: readonly SessionEntry[], page: readonly Ses
       if (block.type === "text") text += (text ? "\n" : "") + block.text.slice(0, 4097);
       if (text.length > 4096) break;
     }
-    return { turnsBefore: turns, earlierPrompt: { entryId: nearestUser.id, text: text.length > 4096 ? text.slice(0, 4096) + "…" : text } };
+    return { turnsBefore: turns, earlierPrompt: { entryId: nearestUser.id, text: text.length > 4096 ? sliceText(text, 0, 4096) + "…" : text } };
   }
   return { turnsBefore: turns };
 }

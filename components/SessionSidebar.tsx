@@ -104,6 +104,7 @@ import { focusIfLost, type FocusDocument } from "@/lib/stacked-dialog";
 import { RUNNING_SESSIONS_POLL_MS, sameIdsOr, useSessionCatalog } from "@/hooks/useSessionCatalog";
 import { useWorktreeListing } from "@/hooks/useWorktreeListing";
 import { useCustomProjectPath } from "@/hooks/useCustomProjectPath";
+import { useDropReadMarks } from "@/hooks/useDropReadMarks";
 import {
   applyUnreadMarksStorageEvent,
   manualMarkTime,
@@ -112,7 +113,6 @@ import {
   serializeUnreadMarks,
   unreadIdsOf,
   UNREAD_SESSIONS_STORAGE_KEY,
-  withoutReadMarks,
 } from "@/lib/unread-markers";
 import { isPageAttended, subscribePageAttention } from "@/lib/user-attention";
 import { useFilesPlacement } from "@/hooks/useFilesPlacement";
@@ -127,6 +127,7 @@ import { FileExplorer, type FileExplorerHandle, type FileExplorerToast } from ".
 import { PiWebTitle } from "./PiWebTitle";
 import { ProjectWorktreePicker, type ProjectWorktreePickerHandle, type WorktreeRemoval } from "./ProjectWorktreePicker";
 import { SessionSearch } from "./SessionSearch";
+import { checkUnlistedRunningSessions } from "./session-catalog-helpers";
 import { SessionTree, sessionRowTitle, type SessionTreeReveal } from "./SessionTree";
 import { menuFocusReturnTarget, SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
 import { SidebarToast, type SidebarToastAction, type SidebarToastData } from "./SidebarToast";
@@ -331,7 +332,7 @@ type SessionRow = Extract<SidebarRow, { kind: "session" }>;
  */
 type SidebarMenuState =
   | { kind: "row"; row: SessionRow; anchor: SidebarMenuAnchor; opener: HTMLElement | null }
-  | { kind: "group"; project: SidebarProject; olderCount: number; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: boolean }
+  | { kind: "group"; project: SidebarProject; olderCount: number; allCount: number; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: boolean }
   | { kind: "archive-group"; project: SidebarProject; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: boolean }
   | { kind: "archive"; anchor: SidebarMenuAnchor; opener: HTMLElement; askDelete?: ArchiveDeleteScope }
   /** The files' Upload key: files, or a folder with its subfolders. */
@@ -416,8 +417,10 @@ function createTempSessionId(): string {
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
+/** `title` cut to `max` code points and an ellipsis: an emoji is never cut in half. */
 function shortTitle(title: string, max: number): string {
-  return title.length > max ? `${title.slice(0, max)}…` : title;
+  const points = Array.from(title);
+  return points.length > max ? `${points.slice(0, max).join("")}…` : title;
 }
 
 /** The element that has focus, for the folder picker to give it back to (Ctrl+Alt+N's composer). */
@@ -559,6 +562,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // This browser's unread markers, each dated on the server's clock (lib/unread-markers.ts).
   const [unreadMarks, setUnreadMarks] = useState<Map<string, number>>(() => loadUnreadMarks());
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
+  const checkedUnlistedAfterLoadRef = useRef(false);
   const previousActiveSessionIdsRef = useRef<Set<string>>(new Set());
   // Selected sessions whose run finished while nobody was looking at the
   // page: read as soon as someone is (subscribePageAttention below).
@@ -787,12 +791,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   }, [hotSessions]);
 
   // Reads shared across browsers (#1559, lib/unread-markers.ts): the rows
-  // show this browser's markers that no read covers, and covered ones go.
+  // show this browser's markers that no read covers, and a new read drops
+  // the ones it covers.
   const readAt = uiState.readAt;
   const unreadSessionIds = useMemo(() => unreadIdsOf(unreadMarks, readAt), [unreadMarks, readAt]);
-  useEffect(() => {
-    setUnreadMarks((prev) => withoutReadMarks(prev, readAt));
-  }, [readAt, unreadMarks]);
+  useDropReadMarks(setUnreadMarks, readAt);
 
   // What the read triggers below read when they fire: an input, a poll's
   // answer, a selection; never a closure from an older render.
@@ -1055,9 +1058,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       if (isPageAttended()) sendRead([selectedSessionId]);
       else pendingReadIdsRef.current.add(selectedSessionId);
     }
-    const hasUnlistedRunningSession = newlyRunning.some(
-      (id) => !allSessions.some((session) => session.id === id),
-    );
+    const listedSessionIds = new Set(allSessions.map((session) => session.id));
+    const unlistedCheck = checkUnlistedRunningSessions({
+      loading,
+      checkedAfterInitialLoad: checkedUnlistedAfterLoadRef.current,
+      runningSessionIds,
+      newlyRunningSessionIds: newlyRunning,
+      listedSessionIds,
+    });
+    checkedUnlistedAfterLoadRef.current = unlistedCheck.nextCheckedAfterInitialLoad;
+    const hasUnlistedRunningSession = unlistedCheck.shouldReload;
     // Not forced: a run's agent_end has already invalidated the server's list,
     // and a forced rescan here, in every tab not showing that session, bumped
     // the version again and made all the others reload once more.
@@ -1081,7 +1091,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
           || (previousSuppressed.has(id) && !runningSessionIds.has(id)),
       ),
     );
-  }, [runningSessionIds, subagentsActiveSessionIds, selectedSessionId, allSessions, loadSessions, onBackgroundTaskDone, sendRead, currentSuppressedCompletionSessionIdsRef, runningObservedAtRef, serverClockRef]);
+  }, [runningSessionIds, subagentsActiveSessionIds, selectedSessionId, allSessions, loading, loadSessions, onBackgroundTaskDone, sendRead, currentSuppressedCompletionSessionIdsRef, runningObservedAtRef, serverClockRef]);
 
   // Opening a session reads it here, and everywhere once someone has looked.
   useEffect(() => {
@@ -2117,17 +2127,28 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   }), [allSessions, uiState, runningSessionIds, awaitingInputSessionIds, unreadSessionIds, selectedSessionId]);
 
   const handleGroupMenu = useCallback((project: SidebarProject, opener: HTMLElement) => {
-    const olderCount = familiesToArchive(treeSelectionInput, project.key, ARCHIVE_OLDER_THAN_MS, Date.now()).length;
-    setMenu({ kind: "group", project, olderCount, anchor: buttonAnchor(opener, "end"), opener });
+    const now = Date.now();
+    const olderCount = familiesToArchive(treeSelectionInput, project.key, ARCHIVE_OLDER_THAN_MS, now).length;
+    const allCount = familiesToArchive(treeSelectionInput, project.key, "all", now).length;
+    setMenu({ kind: "group", project, olderCount, allCount, anchor: buttonAnchor(opener, "end"), opener });
   }, [treeSelectionInput]);
 
-  const archiveOlderSessions = useCallback((project: SidebarProject) => {
-    const ids = familiesToArchive(treeSelectionInput, project.key, ARCHIVE_OLDER_THAN_MS, Date.now());
+  // A group menu's two archive items: the same families, by age or all of them.
+  const archiveProjectSessions = useCallback((project: SidebarProject, olderThanMs: number | "all") => {
+    const ids = familiesToArchive(treeSelectionInput, project.key, olderThanMs, Date.now());
     archiveFamilies(ids.flatMap((id) => {
       const family = familyByRootId.get(id);
       return family ? [family] : [];
     }));
   }, [archiveFamilies, familyByRootId, treeSelectionInput]);
+
+  const archiveOlderSessions = useCallback((project: SidebarProject) => {
+    archiveProjectSessions(project, ARCHIVE_OLDER_THAN_MS);
+  }, [archiveProjectSessions]);
+
+  const archiveAllSessions = useCallback((project: SidebarProject) => {
+    archiveProjectSessions(project, "all");
+  }, [archiveProjectSessions]);
 
   // A project's "Delete all sessions…" (and the archive's deletes): the menu
   // turns into its question, focus on Cancel (the sheet's on a phone), so
@@ -2437,6 +2458,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       projects: model.projects,
       groupExpansion: shownGroupExpansion,
       olderCount: menu.olderCount,
+      allCount: menu.allCount,
       archivedCount: archiveIndex.countByProject.get(project.key) ?? 0,
       deletableCount: deletable.ids.length,
       fileManagerLabel: fileManagerPlatformName === null ? null : fileManagerLabel,
@@ -2454,6 +2476,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       move: (anchorKey, position) => moveProject(project.key, anchorKey, position),
       setAllExpanded: setAllGroupsExpanded,
       archiveOlder: () => archiveOlderSessions(project),
+      archiveAll: () => archiveAllSessions(project),
       viewArchived: () => openArchiveView(project.key),
       askDelete: () => askProjectDelete(project.key, true),
     }, t);

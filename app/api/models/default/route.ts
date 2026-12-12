@@ -11,7 +11,7 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
 import { resolveAvailableModelScope } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { projectTrustReloadOptions } from "@/lib/project-trust";
+import { projectTrustReloadOptions, getProjectTrustStatus } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { isThinkingLevel } from "@/lib/thinking-levels";
 import { errorCode, errorMessage } from "@/lib/errors";
@@ -85,17 +85,23 @@ export async function PUT(req: Request) {
 
   try {
     const agentDir = getAgentDir();
+    // Only a model save needs the live model list: a thinkingLevel-only save is
+    // decided by the folder's own settings and must not run extensions.
     const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
-    const services = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
-      ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
-    });
-    const available = edit.model ? await withDeferredProviderModels(services.modelRuntime).getAvailable() : [];
+    const services = edit.model
+      ? await createAgentSessionServices({
+        cwd,
+        agentDir,
+        resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
+        ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
+      })
+      : null;
+    const available = services ? await withDeferredProviderModels(services.modelRuntime).getAvailable() : [];
     return await saveDefault(async () => {
       const settingsManager = SettingsManager.create(cwd, agentDir, {
-        projectTrusted: services.settingsManager.isProjectTrusted(),
+        projectTrusted: services
+          ? services.settingsManager.isProjectTrusted()
+          : getProjectTrustStatus(cwd, agentDir).trusted,
       });
       const shadowed = shadowingProjectKeys(settingsManager, edit);
       if (shadowed.length > 0) {

@@ -6,10 +6,12 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { rememberProviderModels } from "./deferred-provider-models";
 import { serializeByKey } from "./key-serializer";
 import { llamaCppExtension } from "./pi-sdk-internals";
+import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 
 /**
  * ModelRuntime that also includes providers registered by extensions (an
@@ -35,7 +37,14 @@ async function createInstallationModelRuntime(agentDir: string, settingsManager:
     cwd: agentDir,
     agentDir,
     settingsManager,
-    resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
+    resourceLoaderOptions: {
+      extensionFactories: [llamaCppExtension],
+      // Only ModelRuntime is needed here; skip scanning skills/prompts/themes/context files.
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+    },
   });
   await rememberProviderModels(services.modelRuntime);
   // The SDK keeps import/factory errors on the loader, separately from
@@ -50,6 +59,62 @@ async function createInstallationModelRuntime(agentDir: string, settingsManager:
   return { runtime: services.modelRuntime, extensionErrors, registrationErrors };
 }
 
+/**
+ * Build a SettingsManager for `cwd` honoring project trust, without loading
+ * extensions or scanning skills/prompts/themes. Trusted by the folder's
+ * decision, as a session's settings are (`startRpcSession()`).
+ */
+export function createSettingsManagerForCwd(cwd: string, agentDir = getAgentDir()): SettingsManager {
+  return SettingsManager.create(cwd, agentDir, { projectTrusted: getProjectTrustStatus(cwd, agentDir).trusted });
+}
+
+/**
+ * Whether `cwd` is trusted and declares project-local extensions or packages
+ * that require a per-cwd extension load instead of reusing the shared runtime.
+ */
+export function hasProjectExtensionOverrides(cwd: string, settingsManager: SettingsManager): boolean {
+  if (!cwd || !settingsManager.isProjectTrusted()) return false;
+  const project = settingsManager.getProjectSettings();
+  return Boolean(
+    (project.extensions && project.extensions.length > 0)
+    || (project.packages && project.packages.length > 0)
+    || existsSync(join(cwd, ".pi", "extensions")),
+  );
+}
+
+/**
+ * Return the extension-loaded ModelRuntime for `cwd`.
+ *
+ * Folders without trusted project extensions/packages reuse the process-shared
+ * runtime (`getModelRuntimeWithExtensions()`), which refreshes `models.json`,
+ * `auth.json`, and `models-store.json` offline without re-importing extensions
+ * or clearing the SDK's single-cwd extension cache across folders.
+ */
+export async function getModelRuntimeForCwd(
+  cwd: string,
+  settingsManager: SettingsManager,
+  agentDir = getAgentDir(),
+): Promise<ModelRuntime> {
+  if (!hasProjectExtensionOverrides(cwd, settingsManager)) {
+    return getModelRuntimeWithExtensions();
+  }
+  const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
+  const services = await createAgentSessionServices({
+    cwd,
+    agentDir,
+    settingsManager,
+    resourceLoaderOptions: {
+      extensionFactories: [llamaCppExtension],
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+    },
+    ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
+  });
+  await rememberProviderModels(services.modelRuntime);
+  return services.modelRuntime;
+}
 /** Use the shared installation model list, but do not validate a save against a partial list. */
 export async function getGlobalModelRuntime(settingsManager: SettingsManager) {
   return refreshSharedModelRuntime(getAgentDir(), settingsManager, true);
