@@ -2034,6 +2034,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "prompt_error":
         addNotice({ type: "error", message: event.errorMessage || "Command failed" });
         break;
+      case "history_omitted": {
+        // The server omitted these from the model's context, so the rows go too. The
+        // read that would do it is the one loadSession refuses while this tab's own
+        // prompt is in flight (preservePresentation), which is exactly when this fires.
+        const omitted = new Set(event.entryIds);
+        const ids = entryIdsRef.current;
+        if (!omitted.size || !ids.some((id) => omitted.has(id))) break;
+        const keep = ids.map((id) => !omitted.has(id));
+        // Rows past the loaded ids belong to a streaming tail and have no id to match.
+        setMessages((previous) => previous.filter((_, index) => index >= ids.length || keep[index]));
+        setEntryIds(ids.filter((id) => !omitted.has(id)));
+        break;
+      }
       case "extension_error":
         addNotice({
           type: "error",
@@ -2317,7 +2330,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         removeExtensionDialog(event.id);
         break;
     }
-  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyQueueEvent, applyQueueSnapshot, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, onToolEnd, loadCompactedHistory]);
+  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyQueueEvent, applyQueueSnapshot, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, entryIdsRef, setEntryIds, onToolEnd, loadCompactedHistory]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {

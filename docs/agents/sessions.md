@@ -4,6 +4,7 @@ For transcript rendering, older-history loading and composer mechanics, see [cha
 
 ## Warm switching and historical views
 
+- A prompt sent after a request failed appends pi's `context_edit` with a `null` replacement for that assistant message (and the tool results pi wrote for it) and refreshes the context before the run starts; `history_omitted` makes the transcript drop those rows at once, so the failed attempt disappears when the user sends rather than at the run's end. A steer, a follow-up, or a prompt beside a running session leaves the branch alone.
 - On a session switch, save the displayed live messages even if React has not painted the last event yet. Keep them after the bounded page’s last persisted entry, along with the last observed wait indicator. Restore them on first paint. A background disk read can update the separate latest page. Foreground history replaces overlapping rows in order at their shared entry ID, and a rejected or queued submission removes only its own optimistic bubble. The selected runtime still owns the actual running state.
 - The last visible steer and follow-up queue is kept in page memory by session ID and displayed on the first paint. The `connected` event includes the runtime’s current queue, including an empty one, so prompts consumed while away disappear on reconnect. Later `queue_update` events own live changes. An HTTP state read started before a newer queue event cannot overwrite it.
 
