@@ -1,6 +1,7 @@
 "use client";
 
-import type { AgentWireEvent } from "@/lib/agent-events";
+import type { AgentWireEvent, QueuedMessages } from "@/lib/agent-events";
+export type { QueuedMessages } from "@/lib/agent-events";
 import { useExtensionUi, type ExtensionUiDialogRequest } from "./useExtensionUi";
 import { useNoticeQueue } from "./useNoticeQueue";
 import { useSessionEventStream, type EventStreamGraceCheck } from "./useSessionEventStream";
@@ -28,7 +29,9 @@ import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { forkFailureMessage } from "@/lib/sidebar-actions";
 import {
   deleteSessionViewSnapshot,
+  getSessionQueue,
   getSessionViewSnapshot,
+  saveSessionQueue,
   sessionViewCacheEpoch,
   setSessionViewSnapshot,
   snapshotCoversLoadedEntries,
@@ -114,13 +117,8 @@ type AgentStateResponse = {
   autoCompactionEnabled?: boolean;
   extensionStatuses?: ExtensionStatusItem[];
   extensionWidgets?: ExtensionWidgetItem[];
-  queuedMessages?: { steering?: string[]; followUp?: string[] } | null;
+  queuedMessages?: Partial<QueuedMessages> | null;
 };
-
-export interface QueuedMessages {
-  steering: string[];
-  followUp: string[];
-}
 
 /** The messages without that one (by identity, its last occurrence); the same array when it is absent. */
 function withoutMessage(messages: AgentMessage[], message: AgentMessage): AgentMessage[] {
@@ -154,7 +152,7 @@ function useTranscriptState<T>(initial: T) {
   return [value, set, ref] as const;
 }
 
-function normalizeQueuedMessages(q?: { steering?: string[]; followUp?: string[] } | null): QueuedMessages {
+function normalizeQueuedMessages(q?: Partial<QueuedMessages> | null): QueuedMessages {
   return { steering: q?.steering ?? [], followUp: q?.followUp ?? [] };
 }
 
@@ -453,8 +451,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const tasksSnapshotAppliedId = useRef(0);
   const [tasksWidget, setTasksWidget] = useState<ExtensionWidgetItem>();
   const projectTasks = opts.projectTasks === true;
-  const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
+  const [initialQueue] = useState(() => normalizeQueuedMessages(session ? getSessionQueue(session.id) : undefined));
+  const [queuedMessages, setQueuedMessages, queuedMessagesRef] = useTranscriptState(initialQueue);
   const queueEventVersion = useRef(0);
+  const queueSnapshotAppliedId = useRef(0);
+  const applyQueueEvent = useCallback((queue?: Partial<QueuedMessages>) => {
+    queueEventVersion.current++;
+    setQueuedMessages(normalizeQueuedMessages(queue));
+  }, [setQueuedMessages]);
+  const applyQueueSnapshot = useCallback((queue: AgentStateResponse["queuedMessages"], requestId: number, eventVersion: number) => {
+    if (queue === undefined || queueEventVersion.current !== eventVersion || requestId <= queueSnapshotAppliedId.current) return;
+    queueSnapshotAppliedId.current = requestId;
+    setQueuedMessages(normalizeQueuedMessages(queue));
+  }, [setQueuedMessages]);
 
   const isCompactingRef = useRef(false);
   const extensionUiCountRef = useRef(0);
@@ -798,26 +807,30 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyExtensionWidgets, projectTasks]);
 
-  const refreshContextUsage = useCallback(async (sid: string, includeWidgets = false) => {
+  const refreshContextUsage = useCallback(async (sid: string, includeWidgets = false, readQueue = false) => {
     const runId = promptRunIdRef.current;
     const requestId = ++contextUsageRequestIdRef.current;
     const widgetVersion = extensionWidgetEventVersion.current;
     const tasksVersion = tasksEventVersion.current;
+    const queueVersion = queueEventVersion.current;
     try {
       const res = await fetch(agentStatusUrl(sid));
       if (!res.ok) return;
-      const data = await res.json() as { state?: AgentStateResponse };
+      const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
       applyLiveUsage(data.state, sid, runId, requestId);
       // Widgets do not have a connected snapshot; keep their existing read path.
       if (includeWidgets && sessionHookMountedRef.current && sessionIdRef.current === sid && endedSessionRef.current !== sid) {
         applyExtensionStatusRead(data.state?.extensionStatuses, requestId, true);
         applyWidgetSnapshot(data.state, widgetVersion);
         applyTasksSnapshot(data.state, sid, tasksVersion, requestId);
+        if (readQueue && promptRunIdRef.current === runId) {
+          applyQueueSnapshot(data.running === false ? null : data.state?.queuedMessages, requestId, queueVersion);
+        }
       }
     } catch {
       // A later message or the running-state poll retries the usage read.
     }
-  }, [applyExtensionStatusRead, applyLiveUsage, applyTasksSnapshot, applyWidgetSnapshot]);
+  }, [applyExtensionStatusRead, applyLiveUsage, applyQueueSnapshot, applyTasksSnapshot, applyWidgetSnapshot]);
 
   const loadSelectedState = useCallback(async (sid: string) => {
     const runId = promptRunIdRef.current;
@@ -825,6 +838,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const stateRead = ++stateReadSequence.current;
     const widgetVersion = extensionWidgetEventVersion.current;
     const tasksVersion = tasksEventVersion.current;
+    const queueVersion = queueEventVersion.current;
     const usageRequestId = ++contextUsageRequestIdRef.current;
     try {
       const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
@@ -837,7 +851,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!liveState?.isStreaming && !liveState?.isPromptRunning) setRestoredPhase(null);
       syncLiveModel(liveState);
       if (!liveState) {
-        if (!agentState.running) setQueuedMessages({ steering: [], followUp: [] });
+        if (!agentState.running) applyQueueSnapshot(null, usageRequestId, queueVersion);
         return agentState;
       }
       applyLiveUsage(liveState, sid, runId, usageRequestId);
@@ -845,14 +859,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       applyExtensionStatusRead(liveState.extensionStatuses, usageRequestId);
       applyWidgetSnapshot(liveState, widgetVersion);
       applyTasksSnapshot(liveState, sid, tasksVersion, usageRequestId);
-      if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
+      applyQueueSnapshot(liveState.queuedMessages, usageRequestId, queueVersion);
       if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled ?? true);
       return agentState;
     } catch (e) {
       console.error("Failed to load agent state:", e);
       return null;
     }
-  }, [applyExtensionStatusRead, applyLiveUsage, applyTasksSnapshot, applyWidgetSnapshot, syncLiveModel]);
+  }, [applyExtensionStatusRead, applyLiveUsage, applyQueueSnapshot, applyTasksSnapshot, applyWidgetSnapshot, syncLiveModel]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, options?: { force?: boolean; checkDisk?: boolean; metadataOnly?: boolean; restoreHistory?: boolean; settled?: boolean; afterAttach?: boolean }) => {
     const runId = promptRunIdRef.current;
@@ -1702,6 +1716,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const usageRequestId = ++contextUsageRequestIdRef.current;
     const tasksVersion = tasksEventVersion.current;
     const widgetVersion = extensionWidgetEventVersion.current;
+    const queueVersion = queueEventVersion.current;
     try {
       const res = await fetch(agentStatusUrl(sid));
       if (!res.ok) return;
@@ -1709,7 +1724,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // A slow response can straddle a run boundary (previous run finished
       // and the user already started the next one while this request was in
       // flight) — everything in it is stale, drop it.
-      if (sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+      if (!sessionHookMountedRef.current || endedSessionRef.current === sid || sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
       const state = data.state;
       applyLiveUsage(state, sid, runId, usageRequestId);
       syncLiveModel(state);
@@ -1718,7 +1733,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // (wrapper destroyed) means nothing is compacting.
       setIsCompacting(state?.isCompacting ?? false);
       setAutoCompactionEnabled(state?.autoCompactionEnabled ?? true);
-      setQueuedMessages(normalizeQueuedMessages(state?.queuedMessages));
+      applyQueueSnapshot(state ? state.queuedMessages : null, usageRequestId, queueVersion);
       applyExtensionStatusRead(state?.extensionStatuses, usageRequestId);
       applyWidgetSnapshot(state, widgetVersion);
       applyTasksSnapshot(state, sid, tasksVersion, usageRequestId);
@@ -1744,7 +1759,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [applyExtensionStatusRead, applyLiveUsage, applyTasksSnapshot, applyWidgetSnapshot, finishPromptWithoutStream, syncLiveModel]);
+  }, [applyExtensionStatusRead, applyLiveUsage, applyQueueSnapshot, applyTasksSnapshot, applyWidgetSnapshot, finishPromptWithoutStream, syncLiveModel]);
 
   // Recovery net for missed SSE events: while the agent is running, verify
   // against the server periodically and whenever the tab returns to the
@@ -1899,6 +1914,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       case "connected": {
         const sid = sessionIdRef.current;
+        if (event.queuedMessages !== undefined) applyQueueEvent(event.queuedMessages);
         // Start the post-subscription read before applying the handshake policy:
         // history fills the transcript, but cannot undo the stream's confirmed pin.
         if (sid && !optimisticUserMessageKeyRef.current && (sessionPropIdRef.current === sid
@@ -1929,7 +1945,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         // Opening the stream is what resumes an idle-reaped session, so the
         // mount's state read may have found no runtime and no usage to show.
-        if (sid) void refreshContextUsage(sid, true);
+        if (sid) void refreshContextUsage(sid, true, event.queuedMessages === undefined);
         break;
       }
       case "agent_start":
@@ -1959,11 +1975,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const usageRequestId = ++contextUsageRequestIdRef.current;
           const tasksVersion = tasksEventVersion.current;
           const widgetVersion = extensionWidgetEventVersion.current;
+          const queueVersion = queueEventVersion.current;
           loadSession(sid);
           fetch(`/api/agent/${encodeURIComponent(sid)}`)
             .then((r) => r.ok ? r.json() : null)
             .then((d: { state?: AgentStateResponse } | null) => {
-              if (!d || !sessionHookMountedRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+              if (!d || !sessionHookMountedRef.current || endedSessionRef.current === sid || sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
               syncLiveModel(d.state);
               applyLiveUsage(d.state, sid, runId, usageRequestId);
               if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
@@ -1972,7 +1989,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               applyTasksSnapshot(d.state, sid, tasksVersion, usageRequestId);
               // Aborted turns can leave messages queued in pi (delivered with the
               // next turn); dead wrapper (no state) means the queue is gone.
-              setQueuedMessages(normalizeQueuedMessages(d.state?.queuedMessages));
+              applyQueueSnapshot(d.state ? d.state.queuedMessages : null, usageRequestId, queueVersion);
             })
             .catch(() => {});
         }
@@ -2225,12 +2242,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "queue_update":
-        queueEventVersion.current++;
         markPromptLanded();
-        setQueuedMessages({
-          steering: [...event.steering],
-          followUp: [...event.followUp],
-        });
+        applyQueueEvent(event);
         break;
       case "auto_retry_start":
         setRetryInfo({ attempt: event.attempt, maxAttempts: event.maxAttempts, errorMessage: event.errorMessage });
@@ -2304,7 +2317,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         removeExtensionDialog(event.id);
         break;
     }
-  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, onToolEnd, loadCompactedHistory]);
+  }, [markPromptLanded, cancelEventStreamGrace, setAgentPhase, dispatch, addNotice, opts.chatInputRef, handleExtensionUiRequest, removeExtensionDialog, closeEvents, onSessionEnded, extensionUiConnected, cancelLiveHistorySync, catchUpLiveHistory, refreshContextUsage, applyToolPolicy, invalidateRemoteToolReads, persistToolPolicy, loadSession, syncLiveModel, applyLiveUsage, applyExtensionStatusRead, applyQueueEvent, applyQueueSnapshot, applyWidgetSnapshot, applyTasksSnapshot, settleUiStage, scheduleEventStreamClose, onAgentEnd, notifyPromptStage, onStreamOutput, messagesRef, setMessages, onToolEnd, loadCompactedHistory]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
@@ -2564,17 +2577,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       return;
     }
+    const eventVersion = queueEventVersion.current;
     try {
       // Stop takes the queued messages back for the composer, as Esc does in pi's TUI,
       // with the prompts parked behind a compaction (and their images), as Recall does.
       const recalled = await sendAgentCommand<RecalledPrompts | null>(sid, { type: "abort" });
       // The server's queue_update only reaches us while SSE is connected; clear locally too.
-      if (recalled) setQueuedMessages({ steering: [], followUp: [] });
+      if (recalled && queueEventVersion.current === eventVersion) applyQueueEvent();
       restoreRecalledPrompts(recalled);
     } catch (e) {
       console.error("Failed to abort:", e);
     }
-  }, [restoreRecalledPrompts]);
+  }, [applyQueueEvent, restoreRecalledPrompts]);
 
   /** `draft` is what the new session's composer starts with: the forked message, as pi's /fork leaves it in the editor. */
   const handleFork = useCallback(async (entryId: string, draft?: ChatDraft) => {
@@ -3000,13 +3014,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const result = await sendAgentCommand<RecalledPrompts>(sid, { type: "clear_queue" });
       if (sessionIdRef.current !== sid) return;
       // The stream can already show a prompt queued after this clear.
-      if (queueEventVersion.current === eventVersion) setQueuedMessages({ steering: [], followUp: [] });
+      if (queueEventVersion.current === eventVersion) applyQueueEvent();
       restoreRecalledPrompts(result);
     } catch (e) {
       console.error("Failed to recall queued messages:", e);
       addNotice({ type: "error", message: "Failed to recall queued messages" });
     }
-  }, [addNotice, restoreRecalledPrompts]);
+  }, [addNotice, applyQueueEvent, restoreRecalledPrompts]);
 
   const handleToolPresetChange = useCallback(async (preset: ToolPreset) => {
     const toolNames = getToolNamesForPreset(preset);
@@ -3118,9 +3132,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // A cached view is restored before the first paint. In a layout effect: a
   // passive one runs after the browser painted the "Loading session..." frame
   // whenever the mount did not come from a discrete event (a sidebar pick that
-  // waited for its read, lib/session-view-prefetch.ts; a restore). Only the
-  // settled history fields are restored — no streaming, queue, or run state —
-  // and the background read below remains authoritative.
+  // waited for its read, lib/session-view-prefetch.ts; a restore). The queue is
+  // restored separately for display and refreshed when the stream connects.
   useLayoutEffect(() => {
     if (!session || !initialSnapshot) return;
     const cached = initialSnapshot;
@@ -3199,12 +3212,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
       }
       const sid = sessionIdRef.current;
+      const saveQueue = sid && endedSessionRef.current !== sid && lastCacheWriteEpoch.current === sessionViewCacheEpoch();
       const currentData = dataRef.current;
       // Read at unmount, after the final batched event. These refs hold data, not DOM nodes.
       // eslint-disable-next-line react-hooks/exhaustive-deps
       const ids = entryIdsRef.current;
       // eslint-disable-next-line react-hooks/exhaustive-deps
       const displayed = messagesRef.current;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      const lastQueue = queuedMessagesRef.current;
       // eslint-disable-next-line react-hooks/exhaustive-deps
       const lastPhase = agentPhaseRef.current?.kind;
       // A disk preview only describes the persisted prefix. Keep the messages
@@ -3260,6 +3276,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           deleteSessionViewSnapshot(sid);
         }
       }
+      if (saveQueue) saveSessionQueue(sid, lastQueue);
       // After the snapshot above, so the bubble of a send given back leaves it.
       releaseUnconfirmedSendRef.current();
       bashRecoveryIdRef.current += 1;

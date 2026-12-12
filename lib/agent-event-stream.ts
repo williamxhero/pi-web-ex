@@ -3,7 +3,7 @@ import {
   isEventIncludedInSnapshot,
   toClientAgentEvent,
 } from "./agent-event-wire";
-import type { AgentWireEvent, PiWebAgentEvent, ServerAgentEvent, ToolExecutionUpdateWireEvent } from "./agent-events";
+import type { AgentWireEvent, PiWebAgentEvent, QueuedMessages, ServerAgentEvent, ToolExecutionUpdateWireEvent } from "./agent-events";
 import type { DebugEventStream } from "./debug-types";
 import { errorMessage } from "./errors";
 import type { ExtensionStatusItem } from "./types";
@@ -17,6 +17,7 @@ export interface AgentEventStreamSession {
   isExtensionShutdownRequested?(): boolean;
   getExtensionStatuses?(): readonly ExtensionStatusItem[];
   getToolPolicy?(): SessionToolPolicy;
+  mergedQueuedMessages?(): QueuedMessages;
   onEvent(listener: (event: ServerAgentEvent) => void): () => void;
 }
 
@@ -355,6 +356,7 @@ export function createAgentEventStream(
             // status-read fallback. A real empty table is still authoritative.
             extensionStatuses: session.getExtensionStatuses?.(),
             toolPolicy: session.getToolPolicy?.(),
+            queuedMessages: session.mergedQueuedMessages?.(),
             // onEvent() has just replayed every request the session still holds,
             // so a reconnecting client can drop the ones closed while it was away.
             pendingExtensionUiIds: bufferedEvents.flatMap((event) => (

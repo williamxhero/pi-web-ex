@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { PiWebAgentEvent, ServerAgentEvent } from "./agent-events";
+import type { PiWebAgentEvent, QueuedMessages, ServerAgentEvent } from "./agent-events";
 import { getAgentDir, SessionManager, type AgentSessionEvent, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
@@ -895,7 +895,7 @@ export class AgentSessionWrapper {
   }
 
   /** pi's own queue plus the prompts parked during compaction, as the TUI's `getAllQueuedMessages()`. */
-  private mergedQueuedMessages(): { steering: string[]; followUp: string[] } {
+  mergedQueuedMessages(): QueuedMessages {
     const parked = this.parkedQueueMessages(this.parkedDuringCompaction);
     return {
       steering: [...this.inner.getSteeringMessages(), ...parked.steering],

@@ -7,13 +7,14 @@
 //   anywhere. Cleared by a full page reload by design.
 // - LRU: at most MAX_SESSIONS sessions and MAX_TOTAL_BYTES serialized bytes;
 //   oversize or error snapshots cannot displace a usable prior snapshot.
-// - Only *settled history* is cached: the confirmed message window, entry ids,
-//   active leaf, pagination cursor, summary tree, and display stats. Never
-//   streaming state, queued messages, run state, or SSE objects.
+// - History snapshots hold the message window, entry ids, active leaf,
+//   pagination cursor, summary tree, and display stats. The last visible
+//   queue is stored separately from history so disk refreshes can't change it.
 
 import { getTurnAnchors, isHiddenCustomMessage } from "./message-display";
 import type { AgentMessage, SessionContext } from "./types";
 import type { SessionToolPolicy } from "./chat-only";
+import type { QueuedMessages } from "./agent-events";
 import { MAX_HOT_SESSIONS, MAX_HOT_SESSION_BYTES, MAX_HOT_TOTAL_BYTES } from "./session-hot-contract";
 
 export interface SessionViewSnapshot {
@@ -53,6 +54,20 @@ export interface SessionViewSnapshot {
 const MAX_SESSIONS = MAX_HOT_SESSIONS;
 const MAX_TOTAL_BYTES = MAX_HOT_TOTAL_BYTES;
 let invalidationEpoch = 0;
+const sessionQueues = new Map<string, QueuedMessages>();
+
+export function getSessionQueue(sessionId: string): QueuedMessages | undefined {
+	return sessionQueues.get(sessionId);
+}
+
+export function saveSessionQueue(sessionId: string, queue: QueuedMessages): void {
+	sessionQueues.delete(sessionId);
+	if (!queue.steering.length && !queue.followUp.length) return;
+	if (new TextEncoder().encode(JSON.stringify(queue)).byteLength > MAX_HOT_SESSION_BYTES) return;
+	sessionQueues.set(sessionId, queue);
+	const oldest = sessionQueues.keys().next().value;
+	if (sessionQueues.size > MAX_SESSIONS && oldest !== undefined) sessionQueues.delete(oldest);
+}
 
 /** Capture before an asynchronous write, then recheck after it completes. */
 export function sessionViewCacheEpoch(): number { return invalidationEpoch; }
@@ -254,12 +269,14 @@ export function deleteSessionViewSnapshot(sessionId: string): void {
 	invalidationEpoch++;
 	pendingWrites.delete(sessionId);
 	cache().delete(sessionId);
+	sessionQueues.delete(sessionId);
 }
 
 export function clearSessionViewCache(): void {
 	invalidationEpoch++;
 	pendingWrites.clear();
 	cache().clear();
+	sessionQueues.clear();
 }
 
 /** True when a cached window still covers every entry the UI has loaded. */
@@ -275,5 +292,6 @@ export function snapshotCoversLoadedEntries(
 /** Test seam: drop all module state. */
 export function resetSessionViewCacheForTests(): void {
 	pendingWrites.clear();
+	sessionQueues.clear();
 	globalThis.__piSessionViewCache = undefined;
 }

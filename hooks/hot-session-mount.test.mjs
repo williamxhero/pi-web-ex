@@ -131,6 +131,70 @@ test("switching away after sending and reopening a warm session shows the prompt
   assert.equal(hook.result.agentRunning, true);
 });
 
+test("switching sessions restores the queue immediately and takes the current queue from the stream", async (t) => {
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  globalThis.window = new EventTarget();
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  const sources = [];
+  globalThis.EventSource = class {
+    readyState = 0;
+    constructor() { sources.push(this); }
+    emit(event) { this.readyState = 1; this.onmessage?.({ data: JSON.stringify(event) }); }
+    close() { this.readyState = 2; }
+  };
+  const queued = { steering: ["Next step"], followUp: ["After the turn"] };
+  const empty = { steering: [], followUp: [] };
+  const stateRead = Promise.withResolvers();
+  const oldStatus = Promise.withResolvers();
+  const base = context("Previous message", "base");
+  setSessionViewSnapshot({ sessionId: "warm", revision: "disk-a", diskRevision: "disk-a", leafId: "base", loadedEntryIds: ["base"], ...base });
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const { pathname } = new URL(input, "http://localhost");
+    if (pathname === "/api/sessions/warm") return new Response(null, { status: 204 });
+    if (pathname === "/api/sessions/warm/state") return Response.json(await stateRead.promise);
+    if (pathname === "/api/agent/warm") return Response.json(await oldStatus.promise);
+    return Response.json({ success: true, data: null, modelList: [] });
+  });
+  const mount = (id) => renderHook(useAgentSession, { session: { id, cwd: "/project", path: `/${id}.jsonl` }, newSessionCwd: null, newSessionDraftKey: null, t: (key) => key });
+  let hook = mount("warm");
+  t.after(() => { hook.unmount(); clearSessionViewCache(); });
+  sources.at(-1).emit({ type: "connected", isStreaming: true, queuedMessages: empty });
+  sources.at(-1).emit({ type: "queue_update", ...queued });
+  // The switch may happen in the same batch as the last queue event.
+  hook.unmount();
+  hook = mount("other");
+  assert.deepEqual(hook.result.queuedMessages, empty);
+  hook.unmount();
+  hook = mount("warm");
+  assert.deepEqual(hook.result.queuedMessages, queued, "first render needs neither a state reply nor a stream");
+  hook.unmount();
+  hook = mount("warm");
+  assert.deepEqual(hook.result.queuedMessages, queued, "another switch before reconnect keeps the queue");
+
+  const current = { steering: [], followUp: ["Queued while away"] };
+  sources.at(-1).emit({ type: "connected", isStreaming: true, queuedMessages: current });
+  stateRead.resolve({ running: true, state: { isStreaming: true, queuedMessages: queued } });
+  await settle();
+  hook.flush();
+  assert.deepEqual(hook.result.queuedMessages, current, "the connection wins over a delayed mount read");
+
+  sources.at(-1).emit({ type: "agent_end" });
+  sources.at(-1).emit({ type: "queue_update", ...empty });
+  oldStatus.resolve({ running: true, state: { queuedMessages: current } });
+  await settle();
+  hook.flush();
+  assert.deepEqual(hook.result.queuedMessages, empty, "a delayed status response cannot restore a consumed prompt");
+
+  sources.at(-1).emit({ type: "queue_update", ...queued });
+  hook.unmount();
+  hook = mount("warm");
+  sources.at(-1).emit({ type: "connected", isStreaming: false, queuedMessages: empty });
+  await settle();
+  hook.flush();
+  assert.deepEqual(hook.result.queuedMessages, empty, "an empty connection snapshot clears a queue consumed while away");
+});
+
 test("stream attachment catches a prompt committed after the warm mount's unchanged check", async (t) => {
   globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   globalThis.window = new EventTarget();

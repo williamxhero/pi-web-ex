@@ -14,6 +14,8 @@ import type { SessionToolPolicy } from "./chat-only";
 
 type SdkEvent<T extends AgentSessionEvent["type"]> = Extract<AgentSessionEvent, { type: T }>;
 
+export type QueuedMessages = Pick<SdkEvent<"queue_update">, "steering" | "followUp">;
+
 /** pi's events that never reach the browser. */
 export type OmittedSdkEventType = "turn_start" | "turn_end" | "entry_appended" | "bash_execution_update";
 
@@ -104,7 +106,7 @@ export type ToolExecutionEndWireEvent = {
 export type PiWebAgentEvent =
   /** The stream's first event; the server then replays what the session still holds. */
   | { type: "connected"; sessionId: string; isStreaming: boolean; pendingExtensionUiIds: string[];
-      extensionStatuses?: readonly ExtensionStatusItem[]; toolPolicy?: SessionToolPolicy }
+      extensionStatuses?: readonly ExtensionStatusItem[]; toolPolicy?: SessionToolPolicy; queuedMessages?: QueuedMessages }
   | { type: "heartbeat" }
   /** The session could not start: the stream's last event, and the page stops reconnecting. */
   | { type: "startup_error"; errorMessage: string }
